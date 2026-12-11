@@ -34,7 +34,7 @@ namespace SXBR.Relay
             using (var req = new HttpRequestMessage(method, path))
             {
                 if (body != null)
-                    req.Content = new StringContent(JsonSerializer.Serialize(body, LocalBanStore.Json), Encoding.UTF8, "application/json");
+                    req.Content = new StringContent(JsonSerializer.Serialize(body, LocalBanStore.Wire), Encoding.UTF8, "application/json");
                 using (var res = await _http.SendAsync(req, ct).ConfigureAwait(false))
                 {
                     var text = res.Content == null ? "" : await res.Content.ReadAsStringAsync().ConfigureAwait(false);

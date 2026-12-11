@@ -79,7 +79,7 @@ namespace SXBR.Bans
             TargetType = b.TargetType,
             Target = b.Target,
             Nickname = b.Nickname,
-            Reason = b.Reason,
+            Reason = b.Reason == null || b.Reason.Length <= 1000 ? b.Reason : b.Reason.Substring(0, 1000),
             IssuedAt = b.IssuedAt,
             ExpiresAt = b.ExpiresAt,
         };

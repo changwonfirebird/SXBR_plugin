@@ -23,6 +23,14 @@ namespace SXBR.Bans
             WriteIndented = true,
         };
 
+        /// <summary>Compact form for payloads and API bodies (the server caps payload size).</summary>
+        public static readonly JsonSerializerOptions Wire = new JsonSerializerOptions
+        {
+            PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+            DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+            Converters = { new JsonStringEnumConverter() },
+        };
+
         private sealed class Data
         {
             public int Schema { get; set; } = SchemaVersion;

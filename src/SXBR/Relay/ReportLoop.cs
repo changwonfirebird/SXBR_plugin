@@ -94,10 +94,11 @@ namespace SXBR.Relay
             {
                 var view = BuildBanView(out signature);
                 request.BanView = signature == _lastBanViewSignature ? null : view;
-                BuildExports(_exportRequests, out var exports, out var missing);
+                var batch = _exportRequests.Take(200).ToList(); // server limit per report; the rest are asked again
+                BuildExports(batch, out var exports, out var missing);
                 request.Exports = exports.Count > 0 ? exports : null;
                 request.Missing = missing.Count > 0 ? missing : null;
-                answered.AddRange(_exportRequests);
+                answered.AddRange(batch);
             }
 
             var response = await _client.ReportAsync(request, ct).ConfigureAwait(false);
@@ -195,7 +196,7 @@ namespace SXBR.Relay
                 if (b == null || !b.IsActive(now) || b.Scope != BanScope.PUBLIC || b.Source == BanSource.Relay)
                     missing.Add(r);
                 else
-                    exports.Add(new ExportDto { BanRef = b.BanRef, Payload = JsonSerializer.Serialize(BanPayload.From(b), LocalBanStore.Json) });
+                    exports.Add(new ExportDto { BanRef = b.BanRef, Payload = JsonSerializer.Serialize(BanPayload.From(b), LocalBanStore.Wire) });
             }
         }
 
@@ -203,7 +204,8 @@ namespace SXBR.Relay
         {
             var mask = _plugin.Config.MaskInDashboard;
             var view = new List<BanViewDto>();
-            foreach (var b in _store.ActiveBans().OrderBy(b => b.IssuedAt))
+            // The server accepts up to 5000 entries; keep the newest.
+            foreach (var b in _store.ActiveBans().OrderByDescending(b => b.IssuedAt).Take(5000).Reverse())
             {
                 // LOCAL bans are listed without content.
                 var hidden = b.Scope == BanScope.LOCAL;

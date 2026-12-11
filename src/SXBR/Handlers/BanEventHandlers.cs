@@ -89,7 +89,7 @@ namespace SXBR.Handlers
             _store.EnqueueRelay(new RelayItem
             {
                 Kind = kind,
-                Payload = JsonSerializer.Serialize(BanPayload.From(record), LocalBanStore.Json),
+                Payload = JsonSerializer.Serialize(BanPayload.From(record), LocalBanStore.Wire),
             });
         }
 
