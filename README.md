@@ -59,16 +59,6 @@ SL_MANAGED=/path/to/SCPSL_Data/Managed dotnet build src/SXBR/SXBR.csproj -c Rele
 
 The project compiles against the game's own `mscorlib` and its bundled `System.Text.Json` / `System.Net.Http`, so the plugin needs no extra dependency DLLs.
 
-## Not yet implemented
-
-- Same-host (127.0.0.1) propagation between port groups
-- Applying review decisions made in the dashboard
-- In-game commands to change a ban's propagation
-
-## Contributing
-
-See [CONTRIBUTING.md](CONTRIBUTING.md). Commit messages in this repository are in English.
-
 ## License
 
 [MIT](LICENSE)
