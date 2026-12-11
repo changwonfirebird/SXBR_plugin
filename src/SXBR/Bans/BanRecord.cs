@@ -21,8 +21,10 @@ namespace SXBR.Bans
     {
         /// <summary>Issued on this server (or found in the game's ban list).</summary>
         Local,
-        /// <summary>Received through SXBR and written to the game's ban list by the plugin. Never propagated again.</summary>
-        Sxbr,
+        /// <summary>Received from another group (approved external delivery) and written to the game's ban list by the plugin.</summary>
+        Delivery,
+        /// <summary>Relayed from this group's main server and written to the game's ban list by the plugin.</summary>
+        Relay,
     }
 
     /// <summary>Metadata the plugin keeps for one ban. The game's own ban list stays the source of truth for enforcement.</summary>
@@ -39,13 +41,26 @@ namespace SXBR.Bans
         /// <summary>Null = permanent.</summary>
         public DateTimeOffset? ExpiresAt { get; set; }
         public BanScope Scope { get; set; }
-        /// <summary>SXBR bans only.</summary>
-        public long? DeliveryId { get; set; }
+        /// <summary>Delivery or relay id for bans the plugin applied.</summary>
+        public long? OriginId { get; set; }
         public bool Revoked { get; set; }
+
+        /// <summary>True for bans the plugin applied (delivery or relay); only these are lifted by a received revoke.</summary>
+        public bool IsReceived => Source != BanSource.Local;
 
         public bool IsActive(DateTimeOffset now) => !Revoked && (ExpiresAt == null || ExpiresAt > now);
 
         public bool SameTarget(BanTargetType type, string normalizedTarget) => TargetType == type && Target == normalizedTarget;
+    }
+
+    /// <summary>A ban event the main server relays to the rest of its group (local relay on).</summary>
+    public sealed class RelayItem
+    {
+        public string ClientRef { get; set; } = Guid.NewGuid().ToString("N");
+        /// <summary>BAN or REVOKE.</summary>
+        public string Kind { get; set; }
+        /// <summary>BanPayload JSON.</summary>
+        public string Payload { get; set; }
     }
 
     /// <summary>Ban content exchanged between groups through the central server (encrypted while stored there).</summary>

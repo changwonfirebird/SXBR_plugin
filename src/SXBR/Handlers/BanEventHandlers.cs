@@ -1,16 +1,20 @@
 using System.Collections.Generic;
+using System.Text.Json;
 using LabApi.Events.Arguments.ServerEvents;
 using SXBR.Bans;
 
 namespace SXBR.Handlers
 {
-    /// <summary>Keeps the local store in step with the game's ban list. Runs on the main thread.</summary>
+    /// <summary>
+    /// Keeps the local store in step with the game's ban list, and on the main server with local relay on,
+    /// queues ban events for the rest of the group. Runs on the main thread.
+    /// </summary>
     public sealed class BanEventHandlers
     {
         private readonly SxbrPlugin _plugin;
         private readonly LocalBanStore _store;
 
-        /// <summary>Targets SXBR is writing to the game's ban list right now, so the resulting BanIssued is not taken as a local ban.</summary>
+        /// <summary>Collection guard: targets SXBR is writing to the game's ban list right now.</summary>
         private readonly HashSet<string> _applying = new HashSet<string>();
 
         public BanEventHandlers(SxbrPlugin plugin, LocalBanStore store)
@@ -25,13 +29,17 @@ namespace SXBR.Handlers
 
         public void OnBanRevoked(BanRevokedEventArgs ev)
         {
-            if (!GameBans.TryMap(ev.BanType, out var type) || ev.BanDetails == null) return;
+            if (!GameBans.TryMap(ev.BanType, out var type) || ev.BanDetails == null || string.IsNullOrEmpty(ev.BanDetails.Id)) return;
             // Lifted in the game (by an admin or by SXBR itself): the ban is gone whatever its source.
             _store.Revoke(type, ev.BanDetails.Id);
+            Relay("REVOKE", GameBans.ToRecord(type, ev.BanDetails, BanScope.LOCAL, BanSource.Local));
         }
 
-        /// <summary>Writes a received ban to the game's ban list and records it as an SXBR ban.</summary>
-        internal BanRecord ApplyReceived(BanPayload payload, long deliveryId)
+        /// <summary>
+        /// Writes a received ban (approved delivery or group relay) to the game's ban list under the collection guard,
+        /// and records it with its origin so it is never collected as this server's own ban.
+        /// </summary>
+        internal BanRecord ApplyReceived(BanPayload payload, BanSource source, long originId)
         {
             var key = Key(payload.TargetType, payload.Target);
             _applying.Add(key);
@@ -46,25 +54,41 @@ namespace SXBR.Handlers
 
             var record = _store.Upsert(new BanRecord
             {
-                Source = BanSource.Sxbr,
+                Source = source,
                 TargetType = payload.TargetType,
                 Target = payload.Target,
                 Nickname = payload.Nickname,
                 Reason = payload.Reason,
                 IssuedAt = payload.IssuedAt,
                 ExpiresAt = payload.ExpiresAt,
-                Scope = BanScope.LOCAL, // received bans are never propagated again
-                DeliveryId = deliveryId,
+                // External bans may be propagated again from the dashboard (not preselected there); relayed ones stay put.
+                Scope = source == BanSource.Delivery ? BanScope.PUBLIC : BanScope.LOCAL,
+                OriginId = originId,
             }, fromSxbr: true);
+
+            // A delivery applied on the main server is a ban that happened there, so local relay forwards it too.
+            if (source == BanSource.Delivery) Relay("BAN", record);
             return record;
         }
 
         private void Capture(BanHandler.BanType banType, BanDetails details)
         {
             if (!GameBans.TryMap(banType, out var type) || details == null || string.IsNullOrEmpty(details.Id)) return;
-            if (_applying.Contains(Key(type, details.Id))) return; // ApplyReceived records it as an SXBR ban
+            if (_applying.Contains(Key(type, details.Id))) return; // ApplyReceived records it with its origin
             var record = _store.Upsert(GameBans.ToRecord(type, details, _plugin.Config.DefaultScope, BanSource.Local), fromSxbr: false);
-            _plugin.Debug("Recorded " + record.Source + " " + record.Scope + " ban " + record.BanRef + ".");
+            _plugin.Debug("Recorded " + record.Scope + " ban " + record.BanRef + ".");
+            Relay("BAN", record);
+        }
+
+        /// <summary>Queues the event for the rest of the group when this is the main server and local relay is on.</summary>
+        private void Relay(string kind, BanRecord record)
+        {
+            if (!_store.RelaysOwnBans) return;
+            _store.EnqueueRelay(new RelayItem
+            {
+                Kind = kind,
+                Payload = JsonSerializer.Serialize(BanPayload.From(record), LocalBanStore.Json),
+            });
         }
 
         private static string Key(BanTargetType type, string target) => type + "|" + BanTarget.Normalize(type, target);

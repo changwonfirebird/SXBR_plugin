@@ -11,8 +11,8 @@ using SXBR.Handlers;
 namespace SXBR.Relay
 {
     /// <summary>
-    /// Every ReportIntervalSeconds: send stats (and, on the group's main server, the ban list and requested originals);
-    /// apply settings and incoming deliveries. Network work runs on a background task; game work is handed to the main thread.
+    /// Every ReportIntervalSeconds: send the port and stats (and, on the group's main server, the ban list, requested originals
+    /// and relays); apply settings and incoming items (approved deliveries on the main server, relays on the others). Network work runs on a background task; game work is handed to the main thread.
     /// </summary>
     public sealed class ReportLoop : IDisposable
     {
@@ -85,6 +85,8 @@ namespace SXBR.Relay
 
             string signature = null;
             var answered = new List<string>();
+            var relays = main ? _store.PeekRelays(200) : new List<RelayItem>();
+            request.Relays = relays.Count > 0 ? relays.Select(x => new RelayDto { ClientRef = x.ClientRef, Kind = x.Kind, Payload = x.Payload }).ToList() : null;
             if (main)
             {
                 var view = BuildBanView(out signature);
@@ -97,6 +99,8 @@ namespace SXBR.Relay
 
             var response = await _client.ReportAsync(request, ct).ConfigureAwait(false);
             if (main) _lastBanViewSignature = signature;
+            // The server stores relays idempotently by clientRef, so they can be dropped once the call succeeded.
+            _store.RemoveRelays(relays.Select(x => x.ClientRef));
             _exportRequests = _exportRequests.Except(answered).ToList();
 
             if (response == null) return;
@@ -112,60 +116,67 @@ namespace SXBR.Relay
             if (response.Config != null)
             {
                 var wasMain = _store.IsMain;
-                _store.SetConfig(response.Config.Version, response.Config.GroupId, response.Config.Main);
+                _store.SetConfig(response.Config.Version, response.Config.GroupId, response.Config.Main, response.Config.LocalRelay);
                 if (response.Config.Main && !wasMain) _lastBanViewSignature = null; // send the full list on the next report
                 Logger.Info("[SXBR] Applied dashboard settings v" + response.Config.Version + ": group " + response.Config.GroupId
-                            + (response.Config.Main ? ", main server." : ", not the main server (reports status only)."));
+                            + (response.Config.Main ? ", main server" + (response.Config.LocalRelay ? ", local relay on." : ".") : ", not the main server."));
             }
 
             // Answered on the next report; the server repeats a request until it gets an answer.
             _exportRequests = (response.ExportRequests ?? new List<string>()).Distinct().ToList();
 
-            foreach (var delivery in response.Incoming ?? new List<IncomingDelivery>())
+            foreach (var item in response.Incoming ?? new List<IncomingItem>())
             {
+                var label = item.Type + " " + item.Id + " (" + item.Kind + ")";
                 try
                 {
-                    var result = await HandleIncomingAsync(delivery).ConfigureAwait(false);
-                    await _client.PostResultAsync(delivery.DeliveryId, result, ct).ConfigureAwait(false);
-                    _plugin.Debug("Delivery " + delivery.DeliveryId + " (" + delivery.Kind + "): " + result + ".");
+                    var result = await HandleIncomingAsync(item).ConfigureAwait(false);
+                    await _client.PostResultAsync(item.Type, item.Id, result, ct).ConfigureAwait(false);
+                    _plugin.Debug(label + ": " + result + ".");
                 }
                 catch (Exception ex) when (!(ex is OperationCanceledException))
                 {
-                    Logger.Warn("[SXBR] Delivery " + delivery.DeliveryId + " failed, will be offered again: " + ex.Message);
+                    Logger.Warn("[SXBR] " + label + " failed, will be offered again: " + ex.Message);
                 }
             }
         }
 
-        private async Task<string> HandleIncomingAsync(IncomingDelivery delivery)
+        private async Task<string> HandleIncomingAsync(IncomingItem item)
         {
-            var payload = ReadPayload(delivery.Payload);
+            BanSource source;
+            if (item.Type == "DELIVERY") source = BanSource.Delivery;
+            else if (item.Type == "RELAY") source = BanSource.Relay;
+            else return "REJECTED";
+
+            var payload = ReadPayload(item.Payload);
             if (payload == null || string.IsNullOrWhiteSpace(payload.Target)) return "REJECTED";
             payload.Target = BanTarget.Normalize(payload.TargetType, payload.Target);
 
-            if (delivery.Kind == "REVOKE")
+            if (item.Kind == "REVOKE")
             {
                 return await MainThread.Run(() =>
                 {
-                    // Only bans that came through SXBR are lifted; bans issued here stay.
-                    if (_store.FindActive(payload.TargetType, payload.Target, BanSource.Sxbr) != null)
+                    // Only bans the plugin applied (delivery or relay) are lifted; bans issued here stay.
+                    if (_store.HasActiveReceived(payload.TargetType, payload.Target))
                     {
                         GameBans.Remove(payload.TargetType, payload.Target);
-                        _store.Revoke(payload.TargetType, payload.Target, BanSource.Sxbr);
+                        _store.RevokeReceived(payload.TargetType, payload.Target);
                     }
                     return "APPLIED";
                 }).ConfigureAwait(false);
             }
 
-            if (delivery.Kind != "BAN") return "REJECTED";
+            if (item.Kind != "BAN") return "REJECTED";
             if (payload.ExpiresAt != null && payload.ExpiresAt <= DateTimeOffset.UtcNow) return "REJECTED";
 
             return await MainThread.Run(() =>
             {
-                if (_store.HasDelivery(delivery.DeliveryId)) return "APPLIED"; // result was lost last time
+                if (_store.HasOrigin(source, item.Id)) return "APPLIED"; // the result was lost last time
+                // Already banned (by this server, the group's own sharing, or an earlier relay): do not register twice.
                 if (GameBans.IsBanned(payload.TargetType, payload.Target)) return "DUPLICATE";
-                if (_bans.ApplyReceived(payload, delivery.DeliveryId) == null) return "REJECTED";
+                if (_bans.ApplyReceived(payload, source, item.Id) == null) return "REJECTED";
                 var kicked = GameBans.KickMatching(payload.TargetType, payload.Target, string.IsNullOrEmpty(payload.Reason) ? "Banned (SXBR)" : payload.Reason);
-                if (kicked > 0) _plugin.Debug("Disconnected " + kicked + " online player(s) for delivery " + delivery.DeliveryId + ".");
+                if (kicked > 0) _plugin.Debug("Disconnected " + kicked + " online player(s) for " + item.Type + " " + item.Id + ".");
                 return "APPLIED";
             }).ConfigureAwait(false);
         }
@@ -178,7 +189,7 @@ namespace SXBR.Relay
             foreach (var r in refs)
             {
                 var b = _store.FindByRef(r);
-                if (b == null || !b.IsActive(now) || b.Source != BanSource.Local || b.Scope != BanScope.PUBLIC)
+                if (b == null || !b.IsActive(now) || b.Scope != BanScope.PUBLIC || b.Source == BanSource.Relay)
                     missing.Add(r);
                 else
                     exports.Add(new ExportDto { BanRef = b.BanRef, Payload = JsonSerializer.Serialize(BanPayload.From(b), LocalBanStore.Json) });
@@ -191,9 +202,8 @@ namespace SXBR.Relay
             var view = new List<BanViewDto>();
             foreach (var b in _store.ActiveBans().OrderBy(b => b.IssuedAt))
             {
-                var received = b.Source == BanSource.Sxbr;
-                // LOCAL bans issued here are listed without content. Received bans are shown (masked if set) but stay LOCAL.
-                var hidden = !received && b.Scope == BanScope.LOCAL;
+                // LOCAL bans are listed without content.
+                var hidden = b.Scope == BanScope.LOCAL;
                 view.Add(new BanViewDto
                 {
                     BanRef = b.BanRef,
@@ -202,8 +212,8 @@ namespace SXBR.Relay
                     Reason = hidden ? null : Truncate(b.Reason, 500),
                     IssuedAt = b.IssuedAt,
                     ExpiresAt = b.ExpiresAt,
-                    Scope = received ? BanScope.LOCAL.ToString() : b.Scope.ToString(),
-                    Origin = received ? "SXBR" : "LOCAL",
+                    Scope = b.Scope.ToString(),
+                    Origin = b.Source == BanSource.Delivery ? "SXBR" : "LOCAL",
                 });
             }
             signature = string.Join(";", view.Select(v => v.BanRef + "|" + v.Scope + "|" + v.TargetDisplay + "|" + v.Reason + "|" + v.ExpiresAt?.ToUnixTimeSeconds()));

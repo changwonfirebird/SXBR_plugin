@@ -10,22 +10,24 @@ and writes the bans you receive into the game's own ban list.
 
 ## How it works
 
+SXBR uses the game's own ban system. The plugin does not hook pre-authentication or player join/leave; received bans are
+written to the game's ban list and the game enforces them.
+
 | Feature | Notes |
 | --- | --- |
-| Ban list | Bans in the game's ban files (`BanIssued` / `BanUpdated` / `BanRevoked`, plus the existing list at startup) are tracked in `Configs/<port>/SXBR-data/sxbr-data.json` with a scope and a source. |
-| Scope | `LOCAL` bans are never propagated and appear in the dashboard without content. `PUBLIC` bans can be picked in the dashboard and sent to groups you share with. Nothing is sent automatically, not even inside your own group. |
-| Report (every 60 s) | One stateless HTTPS call with the server port and stats. Only the group's **main server** also sends the ban list, hands over the originals the dashboard asked for, and receives bans. |
-| Receiving | The main server compares each received ban with the game's ban list (normalized user ID or IP). Already banned → `DUPLICATE`. Otherwise it is added to the game's ban list with issuer `SXBR`, matching online players are disconnected, and the result is `APPLIED`. Your other servers pick it up the way they already share bans. |
-| Revokes | A received revoke lifts only a ban that came through SXBR. Bans issued on your server are never lifted by someone else. |
-| Enforcement | The game's own ban check. Players whose central auth lets them ignore bans (e.g. Northwood staff) are let in by the game, and SXBR never disconnects Northwood staff. |
-
-The plugin does **not** collect player join/leave history.
+| Ban list | Bans in the game's ban files (`BanIssued` / `BanUpdated` / `BanRevoked`, plus the existing list at startup) are tracked in `Configs/<port>/SXBR-data/sxbr-data.json` with a scope and an origin. |
+| Scope | `LOCAL` bans are never propagated and appear in the dashboard without content. `PUBLIC` bans can be picked in the dashboard and sent to groups you share with. Nothing is sent to other groups automatically. |
+| Report (every 60 s) | One stateless HTTPS call with the server port and stats. Only the group's **main server** also sends the ban list, hands over the originals the dashboard asked for, applies approved bans from other groups, and sends relays. |
+| Receiving from other groups | Always reviewed first: only bans your group approved reach the main server. Already banned (same normalized user ID or IP) → `DUPLICATE`. Otherwise the ban is added to the game's ban list with issuer `SXBR`, matching online players are disconnected (never Northwood staff), and the result is `APPLIED`. |
+| Group relay | Optional, off by default (your group may already share bans its own way). With *local relay* on, the main server sends every ban and unban that happens on it to the group's other servers. With *external relay* on, the central server relays bans the main server accepted from other groups. The other servers apply relays the same way and send nothing themselves. |
+| Collection guard | While the plugin writes a received ban, the resulting game event is not taken as a ban of this server; the ban is stored with its origin (delivery or relay id) so it is not sent again as your own. |
+| Revokes | A received revoke lifts only a ban the plugin applied. Bans issued on your server are never lifted by someone else. |
 
 ### How data is handled
 
 - The dashboard list is a summary: user IDs and IPs are masked when `mask_in_dashboard` is on, and `LOCAL` bans carry no target or reason.
-- A ban you pick for propagation (user ID or IP, nickname, reason, times) is sent over HTTPS to the central server, stored there encrypted (AES-256-GCM) only until the receiving groups handle it (7 days at most), and then deleted.
-- Only groups you agreed to share with can receive it. A receiving group may require review before it is applied.
+- A ban you pick for propagation, and a relayed ban (user ID or IP, nickname, reason, times), is sent over HTTPS to the central server, stored there encrypted (AES-256-GCM) only until the receivers handle it (7 days at most), and then deleted.
+- Only groups you agreed to share with can receive your bans, and they review each one first.
 
 ## Install
 
@@ -42,11 +44,11 @@ Run in the Remote Admin console or the server console (game commands such as `/o
 
 | Command | Permission | What it does |
 | --- | --- | --- |
-| `sxbr status` | `sxbr.view` | Server key, group and main-server state, ban counts |
-| `sxbr list [local\|sxbr] [page]` | `sxbr.view` | Active bans with a short ref, scope, masked target, expiry and reason |
-| `sxbr scope <ref> <LOCAL\|PUBLIC>` | `sxbr.manage` | Whether the dashboard may propagate a ban issued on this server. Groups that already received it keep it until a revoke is propagated. |
+| `sxbr status` | `sxbr.view` | Server key, group, main-server and relay state, ban counts |
+| `sxbr list [local\|received] [page]` | `sxbr.view` | Active bans with a short ref, scope, origin, masked target, expiry and reason |
+| `sxbr scope <ref> <LOCAL\|PUBLIC>` | `sxbr.manage` | Whether the dashboard may propagate a ban. Groups that already received it keep it until a revoke is propagated. |
 
-`sxbr.manage` includes `sxbr.view`. Grant them in LabAPI's `permissions.yml`. Bans received through SXBR cannot be propagated again.
+`sxbr.manage` includes `sxbr.view`. Grant them in LabAPI's `permissions.yml`. Bans from other groups arrive as `PUBLIC` (they can be passed on, but the dashboard does not preselect them); relayed bans cannot be changed.
 
 ## Config
 

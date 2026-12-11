@@ -29,7 +29,9 @@ namespace SXBR.Bans
             public int? ConfigVersion { get; set; }
             public long? GroupId { get; set; }
             public bool Main { get; set; }
+            public bool LocalRelay { get; set; }
             public List<BanRecord> Bans { get; set; } = new List<BanRecord>();
+            public List<RelayItem> Relays { get; set; } = new List<RelayItem>();
         }
 
         private readonly object _lock = new object();
@@ -78,17 +80,42 @@ namespace SXBR.Bans
         public long? GroupId { get { lock (_lock) return _data.GroupId; } }
         /// <summary>True when this server is its group's main server.</summary>
         public bool IsMain { get { lock (_lock) return _data.Main; } }
+        /// <summary>True when this server is the main server and the group relays its bans to the other servers.</summary>
+        public bool RelaysOwnBans { get { lock (_lock) return _data.Main && _data.LocalRelay; } }
 
-        public void SetConfig(int version, long? groupId, bool main)
+        public void SetConfig(int version, long? groupId, bool main, bool localRelay)
         {
             lock (_lock)
             {
                 _data.ConfigVersion = version;
                 _data.GroupId = groupId;
                 _data.Main = main;
+                _data.LocalRelay = localRelay;
+                if (!main || !localRelay) _data.Relays.Clear(); // only the main server with local relay on sends relays
                 Save();
             }
         }
+
+        public void EnqueueRelay(RelayItem item)
+        {
+            lock (_lock) { _data.Relays.Add(item); Save(); }
+        }
+
+        public List<RelayItem> PeekRelays(int max)
+        {
+            lock (_lock) return _data.Relays.Take(max).ToList();
+        }
+
+        public void RemoveRelays(IEnumerable<string> clientRefs)
+        {
+            var set = new HashSet<string>(clientRefs);
+            lock (_lock)
+            {
+                if (_data.Relays.RemoveAll(r => set.Contains(r.ClientRef)) > 0) Save();
+            }
+        }
+
+        public int RelayCount { get { lock (_lock) return _data.Relays.Count; } }
 
         /// <summary>
         /// Records a ban seen in the game. An active record for the same target is updated in place;
@@ -105,10 +132,10 @@ namespace SXBR.Bans
                     existing.Reason = record.Reason;
                     existing.ExpiresAt = record.ExpiresAt;
                     existing.Nickname = record.Nickname ?? existing.Nickname;
-                    if (!fromSxbr && existing.Source == BanSource.Sxbr)
+                    if (!fromSxbr && existing.IsReceived)
                     {
                         existing.Source = BanSource.Local;
-                        existing.DeliveryId = null;
+                        existing.OriginId = null;
                         existing.Scope = record.Scope;
                     }
                     record = existing;
@@ -161,9 +188,30 @@ namespace SXBR.Bans
                 return _data.Bans.FirstOrDefault(b => b.IsActive(now) && b.SameTarget(type, normalizedTarget) && (onlySource == null || b.Source == onlySource));
         }
 
-        public bool HasDelivery(long deliveryId)
+        /// <summary>True if a delivery or relay with this id was already applied.</summary>
+        public bool HasOrigin(BanSource source, long id)
         {
-            lock (_lock) return _data.Bans.Any(b => b.DeliveryId == deliveryId);
+            lock (_lock) return _data.Bans.Any(b => b.Source == source && b.OriginId == id);
+        }
+
+        /// <summary>Active bans on the target that the plugin applied (delivery or relay).</summary>
+        public bool HasActiveReceived(BanTargetType type, string normalizedTarget)
+        {
+            var now = DateTimeOffset.UtcNow;
+            lock (_lock) return _data.Bans.Any(b => b.IsActive(now) && b.IsReceived && b.SameTarget(type, normalizedTarget));
+        }
+
+        /// <summary>Revokes the active received bans on the target. Returns how many.</summary>
+        public int RevokeReceived(BanTargetType type, string normalizedTarget)
+        {
+            var now = DateTimeOffset.UtcNow;
+            lock (_lock)
+            {
+                var hits = _data.Bans.Where(b => b.IsActive(now) && b.IsReceived && b.SameTarget(type, normalizedTarget)).ToList();
+                foreach (var b in hits) b.Revoked = true;
+                if (hits.Count > 0) Save();
+                return hits.Count;
+            }
         }
 
         public BanRecord FindByRef(string banRef)
@@ -185,13 +233,13 @@ namespace SXBR.Bans
                 return _data.Bans.Where(b => b.IsActive(now) && b.BanRef.StartsWith(refPrefix, StringComparison.OrdinalIgnoreCase)).ToList();
         }
 
-        /// <summary>Changes the scope of an active local ban. Returns false if it is not one or already has that scope.</summary>
+        /// <summary>Changes the scope of an active ban. Returns false if there is none or it already has that scope.</summary>
         public bool SetScope(string banRef, BanScope scope)
         {
             var now = DateTimeOffset.UtcNow;
             lock (_lock)
             {
-                var ban = _data.Bans.FirstOrDefault(b => b.BanRef == banRef && b.Source == BanSource.Local && b.IsActive(now));
+                var ban = _data.Bans.FirstOrDefault(b => b.BanRef == banRef && b.IsActive(now));
                 if (ban == null || ban.Scope == scope) return false;
                 ban.Scope = scope;
                 Save();

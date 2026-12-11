@@ -15,8 +15,17 @@ namespace SXBR.Relay
         public List<BanViewDto> BanView { get; set; }
         /// <summary>Main server only: originals for the previous exportRequests.</summary>
         public List<ExportDto> Exports { get; set; }
-        /// <summary>Main server only: requested refs that are LOCAL, received, revoked, expired or unknown.</summary>
+        /// <summary>Main server only: requested refs that are LOCAL, revoked, expired or unknown.</summary>
         public List<string> Missing { get; set; }
+        /// <summary>Main server with local relay on: this server's ban events for the rest of the group.</summary>
+        public List<RelayDto> Relays { get; set; }
+    }
+
+    public sealed class RelayDto
+    {
+        public string ClientRef { get; set; }
+        public string Kind { get; set; }
+        public string Payload { get; set; }
     }
 
     public sealed class ReportStats
@@ -37,7 +46,7 @@ namespace SXBR.Relay
         /// <summary>Null = permanent.</summary>
         public DateTimeOffset? ExpiresAt { get; set; }
         public string Scope { get; set; }
-        /// <summary>LOCAL (issued here) or SXBR (received). Informational.</summary>
+        /// <summary>LOCAL (issued here) or SXBR (received from another group).</summary>
         public string Origin { get; set; }
     }
 
@@ -55,7 +64,7 @@ namespace SXBR.Relay
         /// <summary>Only when the version changed.</summary>
         public ConfigPayload Config { get; set; }
         public List<string> ExportRequests { get; set; }
-        public List<IncomingDelivery> Incoming { get; set; }
+        public List<IncomingItem> Incoming { get; set; }
     }
 
     public sealed class ConfigPayload
@@ -63,11 +72,14 @@ namespace SXBR.Relay
         public int Version { get; set; }
         public long? GroupId { get; set; }
         public bool Main { get; set; }
+        public bool LocalRelay { get; set; }
     }
 
-    public sealed class IncomingDelivery
+    public sealed class IncomingItem
     {
-        public long DeliveryId { get; set; }
+        /// <summary>DELIVERY (approved external share, main server) or RELAY (from the group's main server, other servers).</summary>
+        public string Type { get; set; }
+        public long Id { get; set; }
         /// <summary>BAN or REVOKE.</summary>
         public string Kind { get; set; }
         /// <summary>BanPayload JSON.</summary>

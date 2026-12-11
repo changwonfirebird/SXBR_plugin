@@ -11,7 +11,7 @@ namespace SXBR.Commands
     /// <c>sxbr</c> in the Remote Admin console or the server console.
     /// <list type="bullet">
     /// <item><c>sxbr status</c>: connection and store summary (permission <c>sxbr.view</c>)</item>
-    /// <item><c>sxbr list [local|sxbr] [page]</c>: active bans, targets masked (permission <c>sxbr.view</c>)</item>
+    /// <item><c>sxbr list [local|received] [page]</c>: active bans, targets masked (permission <c>sxbr.view</c>)</item>
     /// <item><c>sxbr scope &lt;ref&gt; &lt;LOCAL|PUBLIC&gt;</c>: whether the dashboard may propagate a ban issued here (permission <c>sxbr.manage</c>)</item>
     /// </list>
     /// </summary>
@@ -22,7 +22,7 @@ namespace SXBR.Commands
         public const string ViewPermission = "sxbr.view";
         public const string ManagePermission = "sxbr.manage";
         private const int PageSize = 15;
-        private const string Usage = "Usage: sxbr status | sxbr list [local|sxbr] [page] | sxbr scope <ref> <LOCAL|PUBLIC>";
+        private const string Usage = "Usage: sxbr status | sxbr list [local|received] [page] | sxbr scope <ref> <LOCAL|PUBLIC>";
 
         public string Command => "sxbr";
         public string[] Aliases => Array.Empty<string>();
@@ -77,24 +77,26 @@ namespace SXBR.Commands
             sb.AppendLine("SXBR " + SxbrPlugin.PluginVersion);
             sb.AppendLine("Server key: " + (string.IsNullOrWhiteSpace(plugin.Config.ServerKey) ? "not set (recording locally only)" : "set"));
             sb.AppendLine("Dashboard settings: " + (store.ConfigVersion is int v
-                ? "v" + v + ", group " + store.GroupId + (store.IsMain ? ", main server" : ", not the main server")
+                ? "v" + v + ", group " + store.GroupId + (store.IsMain ? ", main server" : ", not the main server (sends nothing, applies relays)")
                 : "none yet (add this server to a group in the dashboard)"));
             sb.AppendLine("Default scope for new bans: " + plugin.Config.DefaultScope);
             sb.Append("Active bans: "
                       + bans.Count(b => b.Source == BanSource.Local && b.Scope == BanScope.LOCAL) + " LOCAL, "
                       + bans.Count(b => b.Source == BanSource.Local && b.Scope == BanScope.PUBLIC) + " PUBLIC, "
-                      + bans.Count(b => b.Source == BanSource.Sxbr) + " received through SXBR");
+                      + bans.Count(b => b.Source == BanSource.Delivery) + " from other groups, "
+                      + bans.Count(b => b.Source == BanSource.Relay) + " relayed from the main server");
+            if (store.RelaysOwnBans) sb.Append("\nLocal relay: on, " + store.RelayCount + " event(s) waiting to send");
             return sb.ToString();
         }
 
         private static bool List(LocalBanStore store, string[] args, out string response)
         {
-            BanSource? source = null;
+            bool? received = null;
             var page = 1;
             foreach (var a in args.Skip(1))
             {
-                if (a.Equals("local", StringComparison.OrdinalIgnoreCase)) source = BanSource.Local;
-                else if (a.Equals("sxbr", StringComparison.OrdinalIgnoreCase)) source = BanSource.Sxbr;
+                if (a.Equals("local", StringComparison.OrdinalIgnoreCase)) received = false;
+                else if (a.Equals("received", StringComparison.OrdinalIgnoreCase)) received = true;
                 else if (!int.TryParse(a, out page) || page < 1)
                 {
                     response = Usage;
@@ -103,7 +105,7 @@ namespace SXBR.Commands
             }
 
             var bans = store.ActiveBans()
-                .Where(b => source == null || b.Source == source)
+                .Where(b => received == null || b.IsReceived == received)
                 .OrderByDescending(b => b.IssuedAt)
                 .ToList();
             var pages = Math.Max(1, (bans.Count + PageSize - 1) / PageSize);
@@ -115,7 +117,8 @@ namespace SXBR.Commands
             {
                 sb.AppendLine(string.Join("  ",
                     b.BanRef.Substring(0, 8),
-                    b.Source == BanSource.Local ? b.Scope.ToString() : "SXBR",
+                    b.Scope.ToString(),
+                    b.Source == BanSource.Local ? "here" : b.Source == BanSource.Delivery ? "other group" : "relay",
                     BanTarget.Mask(b.TargetType, b.Target),
                     string.IsNullOrEmpty(b.Nickname) ? "-" : b.Nickname,
                     "until " + FormatExpiry(b.ExpiresAt),
@@ -142,9 +145,9 @@ namespace SXBR.Commands
 
             var ban = matches[0];
             var shortRef = ban.BanRef.Substring(0, 8);
-            if (ban.Source == BanSource.Sxbr)
+            if (ban.Source == BanSource.Relay)
             {
-                response = "Bans received through SXBR are never propagated again, so their scope cannot be changed.";
+                response = "Relayed bans are propagated from the group's main server, so their scope cannot be changed here.";
                 return false;
             }
             if (ban.Scope == target)
