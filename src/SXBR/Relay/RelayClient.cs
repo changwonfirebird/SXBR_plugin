@@ -25,18 +25,16 @@ namespace SXBR.Relay
         public Task<ReportResponse> ReportAsync(ReportRequest request, CancellationToken ct)
             => SendAsync<ReportResponse>(HttpMethod.Post, "v1/plugin/report", request, ct);
 
-        public Task<DeliveryPayloadResponse> GetDeliveryAsync(long id, CancellationToken ct)
-            => SendAsync<DeliveryPayloadResponse>(HttpMethod.Get, "v1/plugin/deliveries/" + id, null, ct);
-
-        public Task PostResultAsync(long id, string result, CancellationToken ct)
-            => SendAsync<object>(HttpMethod.Post, "v1/plugin/deliveries/" + id + "/result", new DeliveryResultRequest { Result = result }, ct);
+        /// <summary>Result of an incoming item: deliveries/{id}/result for DELIVERY, relays/{id}/result for RELAY.</summary>
+        public Task PostResultAsync(string type, long id, string result, CancellationToken ct)
+            => SendAsync<object>(HttpMethod.Post, "v1/plugin/" + (type == "RELAY" ? "relays/" : "deliveries/") + id + "/result", new DeliveryResultRequest { Result = result }, ct);
 
         private async Task<T> SendAsync<T>(HttpMethod method, string path, object body, CancellationToken ct) where T : class
         {
             using (var req = new HttpRequestMessage(method, path))
             {
                 if (body != null)
-                    req.Content = new StringContent(JsonSerializer.Serialize(body, LocalBanStore.Json), Encoding.UTF8, "application/json");
+                    req.Content = new StringContent(JsonSerializer.Serialize(body, LocalBanStore.Wire), Encoding.UTF8, "application/json");
                 using (var res = await _http.SendAsync(req, ct).ConfigureAwait(false))
                 {
                     var text = res.Content == null ? "" : await res.Content.ReadAsStringAsync().ConfigureAwait(false);

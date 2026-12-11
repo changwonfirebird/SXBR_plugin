@@ -4,73 +4,84 @@ namespace SXBR.Bans
 {
     public enum BanTargetType
     {
-        UserId,
+        USER_ID,
         IP,
+    }
+
+    /// <summary>Whether a ban may be propagated from the dashboard.</summary>
+    public enum BanScope
+    {
+        /// <summary>Stays on this server. Listed in the dashboard without content; propagation requests get 403.</summary>
+        LOCAL,
+        /// <summary>The dashboard may propagate it to groups this group shares with.</summary>
+        PUBLIC,
     }
 
     public enum BanSource
     {
-        /// <summary>Issued on this server (also kept in the game's own ban files).</summary>
+        /// <summary>Issued on this server (or found in the game's ban list).</summary>
         Local,
-        /// <summary>Received from a partner host. Enforced by SXBR, not written to the game's ban files.</summary>
-        Remote,
+        /// <summary>Received from another group (approved external delivery) and written to the game's ban list by the plugin.</summary>
+        Delivery,
+        /// <summary>Relayed from this group's main server and written to the game's ban list by the plugin.</summary>
+        Relay,
     }
 
-    /// <summary>One ban kept in the plugin's local file. The ban original lives here, never on the central server.</summary>
+    /// <summary>Metadata the plugin keeps for one ban. The game's own ban list stays the source of truth for enforcement.</summary>
     public sealed class BanRecord
     {
         public string BanRef { get; set; } = Guid.NewGuid().ToString("N");
         public BanSource Source { get; set; }
         public BanTargetType TargetType { get; set; }
+        /// <summary>Normalized (see <see cref="BanTarget.Normalize"/>).</summary>
         public string Target { get; set; }
         public string Nickname { get; set; }
         public string Reason { get; set; }
-        /// <summary>Unix seconds.</summary>
-        public long IssuedAt { get; set; }
-        /// <summary>Unix seconds.</summary>
-        public long ExpiresAt { get; set; }
-        public Propagation Propagation { get; set; }
-        /// <summary>Remote deliveries only.</summary>
-        public long? DeliveryId { get; set; }
-        /// <summary>Remote deliveries only: the sharing relation it came through.</summary>
-        public long? RelationId { get; set; }
+        public DateTimeOffset IssuedAt { get; set; }
+        /// <summary>Null = permanent.</summary>
+        public DateTimeOffset? ExpiresAt { get; set; }
+        public BanScope Scope { get; set; }
+        /// <summary>Delivery or relay id for bans the plugin applied.</summary>
+        public long? OriginId { get; set; }
         public bool Revoked { get; set; }
 
-        public bool IsActive(long nowUnix) => !Revoked && ExpiresAt > nowUnix;
+        /// <summary>True for bans the plugin applied (delivery or relay); only these are lifted by a received revoke.</summary>
+        public bool IsReceived => Source != BanSource.Local;
+
+        public bool IsActive(DateTimeOffset now) => !Revoked && (ExpiresAt == null || ExpiresAt > now);
 
         public bool SameTarget(BanTargetType type, string normalizedTarget) => TargetType == type && Target == normalizedTarget;
     }
 
-    /// <summary>A PUBLIC ban or revoke waiting to be sent in a report.</summary>
-    public sealed class OutgoingItem
+    /// <summary>A ban event the main server relays to the rest of its group (local relay on).</summary>
+    public sealed class RelayItem
     {
         public string ClientRef { get; set; } = Guid.NewGuid().ToString("N");
+        /// <summary>BAN or REVOKE.</summary>
         public string Kind { get; set; }
-        /// <summary>The local ban this item carries.</summary>
-        public string BanRef { get; set; }
-        /// <summary>BanPayload JSON. Entry HMACs are computed per sharing relation when the item is sent.</summary>
+        /// <summary>BanPayload JSON.</summary>
         public string Payload { get; set; }
     }
 
-    /// <summary>A delivery on a REVIEW route, kept until an admin approves or rejects it in the dashboard.</summary>
-    public sealed class PendingReview
-    {
-        public long DeliveryId { get; set; }
-        public long? RelationId { get; set; }
-        public string Kind { get; set; }
-        public string EntryHmac { get; set; }
-        public string Payload { get; set; }
-        public long ReceivedAt { get; set; }
-    }
-
-    /// <summary>Ban content exchanged between hosts (encrypted by the central server while stored).</summary>
+    /// <summary>Ban content exchanged between groups through the central server (encrypted while stored there).</summary>
     public sealed class BanPayload
     {
         public BanTargetType TargetType { get; set; }
         public string Target { get; set; }
         public string Nickname { get; set; }
         public string Reason { get; set; }
-        public long IssuedAt { get; set; }
-        public long ExpiresAt { get; set; }
+        public DateTimeOffset IssuedAt { get; set; }
+        /// <summary>Null = permanent.</summary>
+        public DateTimeOffset? ExpiresAt { get; set; }
+
+        public static BanPayload From(BanRecord b) => new BanPayload
+        {
+            TargetType = b.TargetType,
+            Target = b.Target,
+            Nickname = b.Nickname,
+            Reason = b.Reason == null || b.Reason.Length <= 1000 ? b.Reason : b.Reason.Substring(0, 1000),
+            IssuedAt = b.IssuedAt,
+            ExpiresAt = b.ExpiresAt,
+        };
     }
 }
