@@ -5,7 +5,6 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using LabApi.Features.Console;
-using LabApi.Features.Wrappers;
 using SXBR.Bans;
 
 namespace SXBR.Relay
@@ -68,15 +67,30 @@ namespace SXBR.Relay
         private async Task TickAsync(CancellationToken ct)
         {
             _store.Prune();
-            var outbox = _store.PeekOutbox(200);
+            var keys = _plugin.RelationKeys;
+            // Without a sharing relation there is nobody to deliver to; keep the outbox until one exists.
+            var outbox = keys.Count == 0 ? new List<OutgoingItem>() : _store.PeekOutbox(200);
+            var outgoing = new List<OutgoingDto>();
+            foreach (var o in outbox)
+            {
+                var p = ReadPayload(o.Payload);
+                if (p == null || string.IsNullOrEmpty(p.Target)) continue; // unreadable item: dropped below with the rest
+                outgoing.Add(new OutgoingDto
+                {
+                    ClientRef = o.ClientRef,
+                    Kind = o.Kind,
+                    EntryHmacs = keys.ToDictionary(k => k.Key.ToString(), k => BanHasher.Hmac(p.TargetType, p.Target, k.Value)),
+                    Payload = o.Payload,
+                });
+            }
             var banView = BuildBanView(out var signature);
 
             var request = new ReportRequest
             {
                 PluginVersion = SxbrPlugin.PluginVersion,
                 ConfigVersion = _store.ConfigVersion,
-                Stats = ReadStats(),
-                Outgoing = outbox.Select(o => new OutgoingDto { ClientRef = o.ClientRef, Kind = o.Kind, EntryHmac = o.EntryHmac, Payload = o.Payload }).ToList(),
+                Stats = MainThreadSampler.Latest,
+                Outgoing = outgoing,
                 BanView = signature == _lastBanViewSignature ? null : banView,
             };
 
@@ -114,11 +128,8 @@ namespace SXBR.Relay
 
         private void ApplyConfig(ConfigPayload config)
         {
-            var oldKey = _plugin.HashKey;
             _store.SetConfig(config.Version, config.Json);
-            _plugin.ReloadHashKey();
-            if (!SameKey(oldKey, _plugin.HashKey))
-                _store.Rehash((type, target) => BanHasher.Hash(type, target, _plugin.HashKey));
+            _plugin.ReloadRelationKeys();
             Logger.Info("[SXBR] Applied dashboard settings v" + config.Version + ".");
         }
 
@@ -130,6 +141,7 @@ namespace SXBR.Relay
                 _store.AddPendingReview(new PendingReview
                 {
                     DeliveryId = delivery.DeliveryId,
+                    RelationId = delivery.RelationId,
                     Kind = delivery.Kind,
                     EntryHmac = delivery.EntryHmac,
                     Payload = delivery.Payload,
@@ -139,7 +151,14 @@ namespace SXBR.Relay
                 return;
             }
 
-            var overlaps = _store.HasActive(delivery.EntryHmac);
+            if (delivery.RelationId == null || !_plugin.RelationKeys.TryGetValue(delivery.RelationId.Value, out var key))
+            {
+                // Settings may be one cycle behind the relation; it will be offered again.
+                Logger.Warn("[SXBR] Delivery " + delivery.DeliveryId + " uses relation " + delivery.RelationId + ", which is not in this server's settings yet. Skipping for now.");
+                return;
+            }
+
+            var overlaps = _store.HasActiveHmac(key, delivery.EntryHmac);
 
             if (delivery.Kind == "BAN" && overlaps)
             {
@@ -155,9 +174,9 @@ namespace SXBR.Relay
             }
 
             var full = await _client.GetDeliveryAsync(delivery.DeliveryId, ct).ConfigureAwait(false);
-            var payload = full?.Payload == null ? null : JsonSerializer.Deserialize<BanPayload>(full.Payload, LocalBanStore.Json);
+            var payload = ReadPayload(full?.Payload);
             if (payload == null || string.IsNullOrEmpty(payload.Target)
-                || BanHasher.Hash(payload.TargetType, payload.Target, _plugin.HashKey) != delivery.EntryHmac)
+                || BanHasher.Hmac(payload.TargetType, payload.Target, key) != delivery.EntryHmac)
             {
                 await _client.PostResultAsync(delivery.DeliveryId, "REJECTED", ct).ConfigureAwait(false);
                 return;
@@ -165,7 +184,7 @@ namespace SXBR.Relay
 
             if (delivery.Kind == "REVOKE")
             {
-                _store.Revoke(delivery.EntryHmac, BanSource.Remote);
+                _store.Revoke(payload.TargetType, payload.Target, BanSource.Remote);
             }
             else
             {
@@ -179,8 +198,8 @@ namespace SXBR.Relay
                     IssuedAt = payload.IssuedAt,
                     ExpiresAt = payload.ExpiresAt,
                     Propagation = Propagation.LOCAL, // received bans are never forwarded again
-                    TargetHash = delivery.EntryHmac,
                     DeliveryId = delivery.DeliveryId,
+                    RelationId = delivery.RelationId,
                 });
             }
             await _client.PostResultAsync(delivery.DeliveryId, "APPLIED", ct).ConfigureAwait(false);
@@ -210,21 +229,12 @@ namespace SXBR.Relay
             return view;
         }
 
-        private static ReportStats ReadStats()
-        {
-            try
-            {
-                return new ReportStats { PlayerCount = Server.PlayerCount, MaxPlayers = Server.MaxPlayers, Tps = Math.Round(Server.Tps, 1) };
-            }
-            catch
-            {
-                return null;
-            }
-        }
-
         private static string Truncate(string s, int max) => s == null || s.Length <= max ? s : s.Substring(0, max);
 
-        private static bool SameKey(byte[] a, byte[] b)
-            => (a == null || a.Length == 0) ? (b == null || b.Length == 0) : b != null && a.SequenceEqual(b);
+        private static BanPayload ReadPayload(string json)
+        {
+            try { return string.IsNullOrEmpty(json) ? null : JsonSerializer.Deserialize<BanPayload>(json, LocalBanStore.Json); }
+            catch (JsonException) { return null; }
+        }
     }
 }

@@ -26,7 +26,8 @@ namespace SXBR.Relay
     {
         public string ClientRef { get; set; }
         public string Kind { get; set; }
-        public string EntryHmac { get; set; }
+        /// <summary>Entry HMAC of the target per sharing relation id, each made with that relation's key.</summary>
+        public Dictionary<string, string> EntryHmacs { get; set; }
         public string Payload { get; set; }
     }
 
@@ -56,6 +57,8 @@ namespace SXBR.Relay
     public sealed class IncomingDelivery
     {
         public long DeliveryId { get; set; }
+        /// <summary>Sharing relation the delivery came through; its key made EntryHmac.</summary>
+        public long? RelationId { get; set; }
         public string Kind { get; set; }
         public string EntryHmac { get; set; }
         public string Mode { get; set; }
@@ -78,7 +81,15 @@ namespace SXBR.Relay
     /// <summary>Fields the plugin reads from the server config JSON (managed in the dashboard).</summary>
     public sealed class ServerConfigJson
     {
-        /// <summary>Base64 key for target hashes, shared by hosts that deliver to each other.</summary>
+        /// <summary>Sharing relations of this host. Local propagation uses no key.</summary>
+        public List<RelationKeyJson> Relations { get; set; }
+    }
+
+    public sealed class RelationKeyJson
+    {
+        /// <summary>share_request id. One key per relation, used in both directions.</summary>
+        public long Id { get; set; }
+        /// <summary>Base64 HMAC key.</summary>
         public string HashKey { get; set; }
     }
 }

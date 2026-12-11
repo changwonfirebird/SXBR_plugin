@@ -30,21 +30,25 @@ namespace SXBR.Bans
         /// <summary>Unix seconds.</summary>
         public long ExpiresAt { get; set; }
         public Propagation Propagation { get; set; }
-        /// <summary>Hash of TargetType + Target, used to detect overlap without exchanging the original.</summary>
-        public string TargetHash { get; set; }
         /// <summary>Remote deliveries only.</summary>
         public long? DeliveryId { get; set; }
+        /// <summary>Remote deliveries only: the sharing relation it came through.</summary>
+        public long? RelationId { get; set; }
         public bool Revoked { get; set; }
 
         public bool IsActive(long nowUnix) => !Revoked && ExpiresAt > nowUnix;
+
+        public bool SameTarget(BanTargetType type, string normalizedTarget) => TargetType == type && Target == normalizedTarget;
     }
 
-    /// <summary>A PUBLIC ban or revoke waiting to be sent in the next report.</summary>
+    /// <summary>A PUBLIC ban or revoke waiting to be sent in a report.</summary>
     public sealed class OutgoingItem
     {
         public string ClientRef { get; set; } = Guid.NewGuid().ToString("N");
         public string Kind { get; set; }
-        public string EntryHmac { get; set; }
+        /// <summary>The local ban this item carries.</summary>
+        public string BanRef { get; set; }
+        /// <summary>BanPayload JSON. Entry HMACs are computed per sharing relation when the item is sent.</summary>
         public string Payload { get; set; }
     }
 
@@ -52,6 +56,7 @@ namespace SXBR.Bans
     public sealed class PendingReview
     {
         public long DeliveryId { get; set; }
+        public long? RelationId { get; set; }
         public string Kind { get; set; }
         public string EntryHmac { get; set; }
         public string Payload { get; set; }

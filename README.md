@@ -5,16 +5,16 @@ deliver them to each other, and enforces the bans it receives.
 
 - Target: SCP:SL 15 dedicated server, LabAPI 1.2.0 (.NET Framework 4.8 / Unity Mono)
 - Dashboard and API: https://sxbr.abmj.it.kr (`/api`)
-- Status: **0.1.0, basic implementation**. The dashboard is not live yet.
+- Status: **0.2.0, basic implementation**. The dashboard is not live yet.
 
 ## What it does
 
 | Feature | Notes |
 | --- | --- |
-| Local ban store | Every ban issued on this server (`BanIssued` / `BanUpdated` / `BanRevoked`) is kept in `Configs/<port>/SXBR-data/sxbr-data.json` together with a hash of its target. Ban originals stay on your machine. |
+| Local ban store | Every ban issued on this server (`BanIssued` / `BanUpdated` / `BanRevoked`) is kept in `Configs/<port>/SXBR-data/sxbr-data.json`. Ban originals stay on your machine. |
 | Propagation | `LOCAL` bans never leave this host and are listed in the dashboard without content. `PUBLIC` bans are queued and delivered to partner hosts. |
 | Report (every 60 s) | One stateless HTTPS call: server stats, queued PUBLIC bans, the dashboard summary. The response carries dashboard settings and incoming deliveries. |
-| Incoming deliveries | Auto route: the plugin first compares the target hash with its own bans. No overlap → fetch, verify, apply. Overlap → reported as a conflict and moved to manual review. Review route: kept until an admin decides in the dashboard. |
+| Incoming deliveries | Auto route: the plugin first compares the delivery's entry HMAC with its own bans, hashed with that sharing relation's key. No overlap → fetch, verify, apply. Overlap → reported as a conflict and moved to manual review. Review route: kept until an admin decides in the dashboard. |
 | Enforcement | Players matching a received ban are rejected at pre-authentication. Players whose central auth flags say bans must be ignored (`IgnoreBans`, `NorthwoodStaff`) are never blocked. |
 
 The plugin does **not** collect player join/leave history.
@@ -23,6 +23,8 @@ The plugin does **not** collect player join/leave history.
 
 - A `PUBLIC` ban (user ID or IP, nickname, reason, times) is sent over HTTPS to the central server, stored there encrypted (AES-256-GCM) only until the receiving host handles it (7 days at most), and then deleted.
 - Only hosts you set up a sharing relationship with in the dashboard receive it.
+- Each sharing relation has its own HMAC key (from the dashboard settings), so an entry HMAC means nothing outside that relation. Local matching uses no hash.
+- `PUBLIC` bans wait in the outbox until this host has at least one sharing relation.
 - The dashboard summary is controlled by `ShowBansInDashboard` and `MaskInDashboard`.
 
 ## Install
@@ -32,6 +34,18 @@ The plugin does **not** collect player join/leave history.
 3. Start the server once to generate the config, then set `server_key` from the dashboard.
 
 Without a server key the plugin only records bans locally. With a key but no dashboard settings it checks for settings every cycle and does nothing else.
+
+## Commands
+
+Run in the Remote Admin console or the server console.
+
+| Command | Permission | What it does |
+| --- | --- | --- |
+| `sxbr status` | `sxbr.view` | Server key, dashboard settings, ban and queue counts |
+| `sxbr list [local\|remote] [page]` | `sxbr.view` | Active bans with a short ref, propagation, masked target, expiry and reason |
+| `sxbr propagate <ref> <LOCAL\|PUBLIC>` | `sxbr.manage` | Change how a ban issued on this server may travel. `PUBLIC` sends it to partner hosts in the next report. Back to `LOCAL` stops delivery if it was not sent yet; partners that already received it keep it until the ban is revoked. |
+
+`sxbr.manage` includes `sxbr.view`. Grant them in LabAPI's `permissions.yml`. Received bans cannot be forwarded.
 
 ## Config
 

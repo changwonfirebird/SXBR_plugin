@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Text.Json;
 using LabApi.Events.Handlers;
@@ -20,7 +21,10 @@ namespace SXBR
     /// </summary>
     public sealed class SxbrPlugin : Plugin<SxbrConfig>
     {
-        public const string PluginVersion = "0.1.0";
+        public const string PluginVersion = "0.2.0";
+
+        /// <summary>The enabled plugin, for commands. Null while disabled.</summary>
+        public static SxbrPlugin Instance { get; private set; }
 
         public override string Name => "SXBR";
         public override string Description => "Relays bans between SCP:SL servers that agreed to share them.";
@@ -29,10 +33,14 @@ namespace SXBR
         public override Version RequiredApiVersion => new Version(1, 2, 0);
         public override LoadPriority Priority => LoadPriority.Medium;
 
-        /// <summary>Key for target hashes from the dashboard settings, or null until configured.</summary>
-        public byte[] HashKey { get; private set; }
+        /// <summary>HMAC key per sharing relation id, from the dashboard settings. Empty until configured.</summary>
+        public IReadOnlyDictionary<long, byte[]> RelationKeys { get; private set; } = new Dictionary<long, byte[]>();
+
+        /// <summary>The local ban store, for commands.</summary>
+        internal LocalBanStore Store => _store;
 
         private LocalBanStore _store;
+        private UnityEngine.GameObject _sampler;
         private BanEventHandlers _banHandlers;
         private AuthHandler _authHandler;
         private ReportLoop _loop;
@@ -42,7 +50,10 @@ namespace SXBR
             var dataDir = Path.Combine(PathManager.Configs.FullName, Server.Port.ToString(), "SXBR-data");
             _store = new LocalBanStore(dataDir);
             _store.Load();
-            ReloadHashKey();
+            if (_store.LoadError != null) Logger.Error("[SXBR] " + _store.LoadError);
+            ReloadRelationKeys();
+            Instance = this;
+            _sampler = MainThreadSampler.Create();
 
             _banHandlers = new BanEventHandlers(this, _store);
             _authHandler = new AuthHandler(this, _store);
@@ -75,22 +86,34 @@ namespace SXBR
 
             _loop?.Dispose();
             _loop = null;
+
+            if (_sampler != null) UnityEngine.Object.Destroy(_sampler);
+            _sampler = null;
+            Instance = null;
         }
 
-        internal void ReloadHashKey()
+        internal void ReloadRelationKeys()
         {
-            HashKey = null;
+            var keys = new Dictionary<long, byte[]>();
             var json = _store?.ConfigJson;
-            if (string.IsNullOrEmpty(json)) return;
-            try
+            if (!string.IsNullOrEmpty(json))
             {
-                var cfg = JsonSerializer.Deserialize<ServerConfigJson>(json, LocalBanStore.Json);
-                if (!string.IsNullOrEmpty(cfg?.HashKey)) HashKey = Convert.FromBase64String(cfg.HashKey);
+                try
+                {
+                    var cfg = JsonSerializer.Deserialize<ServerConfigJson>(json, LocalBanStore.Json);
+                    foreach (var r in cfg?.Relations ?? new List<RelationKeyJson>())
+                    {
+                        if (string.IsNullOrEmpty(r.HashKey)) continue;
+                        var key = Convert.FromBase64String(r.HashKey);
+                        if (key.Length > 0) keys[r.Id] = key;
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Logger.Warn("[SXBR] Could not read relation keys from dashboard settings: " + ex.Message);
+                }
             }
-            catch (Exception ex)
-            {
-                Logger.Warn("[SXBR] Could not read hashKey from dashboard settings: " + ex.Message);
-            }
+            RelationKeys = keys;
         }
 
         internal void Debug(string message)

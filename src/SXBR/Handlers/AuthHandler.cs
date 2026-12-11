@@ -23,11 +23,7 @@ namespace SXBR.Handlers
             // CSG 7.1.1 / 7.2.1: never block players whose central auth says bans must be ignored (e.g. Northwood staff).
             if ((ev.Flags & (CentralAuthPreauthFlags.IgnoreBans | CentralAuthPreauthFlags.NorthwoodStaff)) != 0) return;
 
-            var userHash = string.IsNullOrEmpty(ev.UserId) ? null : BanHasher.Hash(BanTargetType.UserId, ev.UserId, _plugin.HashKey);
-            var ipHash = string.IsNullOrEmpty(ev.IpAddress) ? null : BanHasher.Hash(BanTargetType.IP, ev.IpAddress, _plugin.HashKey);
-            if (userHash == null && ipHash == null) return;
-
-            var ban = _store.FindActiveRemote(userHash, ipHash);
+            var ban = _store.FindActiveRemote(ev.UserId, ev.IpAddress);
             if (ban == null) return;
 
             _plugin.Debug("Rejected a connection matching remote ban " + ban.BanRef + ".");
