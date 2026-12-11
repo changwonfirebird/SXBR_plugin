@@ -77,7 +77,7 @@ namespace SXBR.Commands
             sb.AppendLine("SXBR " + SxbrPlugin.PluginVersion);
             sb.AppendLine("Server key: " + (string.IsNullOrWhiteSpace(plugin.Config.ServerKey) ? "not set (recording locally only)" : "set"));
             sb.AppendLine("Dashboard settings: " + (plugin.Store.ConfigVersion is int v ? "v" + v : "none yet"));
-            sb.AppendLine("Hash key: " + (plugin.HashKey == null ? "not received (plain SHA-256)" : "received"));
+            sb.AppendLine("Sharing relations: " + plugin.RelationKeys.Count + (plugin.RelationKeys.Count == 0 ? " (PUBLIC bans wait until a relation exists)" : ""));
             sb.AppendLine("Default propagation: " + plugin.Config.DefaultPropagation);
             sb.AppendLine("Active bans: " + c.LocalLocal + " local LOCAL, " + c.LocalPublic + " local PUBLIC, " + c.Remote + " received");
             sb.Append("Waiting to send: " + c.Outbox + ", waiting for review: " + c.PendingReviews);

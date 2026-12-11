@@ -11,10 +11,10 @@ deliver them to each other, and enforces the bans it receives.
 
 | Feature | Notes |
 | --- | --- |
-| Local ban store | Every ban issued on this server (`BanIssued` / `BanUpdated` / `BanRevoked`) is kept in `Configs/<port>/SXBR-data/sxbr-data.json` together with a hash of its target. Ban originals stay on your machine. |
+| Local ban store | Every ban issued on this server (`BanIssued` / `BanUpdated` / `BanRevoked`) is kept in `Configs/<port>/SXBR-data/sxbr-data.json`. Ban originals stay on your machine. |
 | Propagation | `LOCAL` bans never leave this host and are listed in the dashboard without content. `PUBLIC` bans are queued and delivered to partner hosts. |
 | Report (every 60 s) | One stateless HTTPS call: server stats, queued PUBLIC bans, the dashboard summary. The response carries dashboard settings and incoming deliveries. |
-| Incoming deliveries | Auto route: the plugin first compares the target hash with its own bans. No overlap → fetch, verify, apply. Overlap → reported as a conflict and moved to manual review. Review route: kept until an admin decides in the dashboard. |
+| Incoming deliveries | Auto route: the plugin first compares the delivery's entry HMAC with its own bans, hashed with that sharing relation's key. No overlap → fetch, verify, apply. Overlap → reported as a conflict and moved to manual review. Review route: kept until an admin decides in the dashboard. |
 | Enforcement | Players matching a received ban are rejected at pre-authentication. Players whose central auth flags say bans must be ignored (`IgnoreBans`, `NorthwoodStaff`) are never blocked. |
 
 The plugin does **not** collect player join/leave history.
@@ -23,6 +23,8 @@ The plugin does **not** collect player join/leave history.
 
 - A `PUBLIC` ban (user ID or IP, nickname, reason, times) is sent over HTTPS to the central server, stored there encrypted (AES-256-GCM) only until the receiving host handles it (7 days at most), and then deleted.
 - Only hosts you set up a sharing relationship with in the dashboard receive it.
+- Each sharing relation has its own HMAC key (from the dashboard settings), so an entry HMAC means nothing outside that relation. Local matching uses no hash.
+- `PUBLIC` bans wait in the outbox until this host has at least one sharing relation.
 - The dashboard summary is controlled by `ShowBansInDashboard` and `MaskInDashboard`.
 
 ## Install

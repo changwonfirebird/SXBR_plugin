@@ -8,7 +8,7 @@ using System.Text.Json.Serialization;
 namespace SXBR.Bans
 {
     /// <summary>
-    /// The plugin's local files: bans.json (originals + hash index), outbox, pending reviews and sync state.
+    /// The plugin's local file: ban originals, outbox, pending reviews and dashboard settings.
     /// All access goes through one lock because the report loop runs on a background thread.
     /// </summary>
     public sealed class LocalBanStore
@@ -34,7 +34,15 @@ namespace SXBR.Bans
         private readonly object _lock = new object();
         private readonly string _path;
         private Data _data = new Data();
-        private HashSet<string> _hashIndex = new HashSet<string>();
+        private int _revision;
+        private readonly Dictionary<string, HmacSet> _hmacCache = new Dictionary<string, HmacSet>();
+
+        private sealed class HmacSet
+        {
+            public int Revision;
+            public long Bucket;
+            public HashSet<string> Set;
+        }
 
         public LocalBanStore(string directory)
         {
@@ -86,7 +94,7 @@ namespace SXBR.Bans
         {
             lock (_lock)
             {
-                var existing = _data.Bans.FirstOrDefault(b => b.Source == BanSource.Local && b.TargetHash == record.TargetHash && !b.Revoked);
+                var existing = _data.Bans.FirstOrDefault(b => b.Source == BanSource.Local && !b.Revoked && b.SameTarget(record.TargetType, record.Target));
                 if (existing != null)
                 {
                     existing.Reason = record.Reason;
@@ -115,32 +123,49 @@ namespace SXBR.Bans
             }
         }
 
-        /// <summary>Marks every active ban on the target as revoked. Returns the revoked local records.</summary>
-        public List<BanRecord> Revoke(string targetHash, BanSource? onlySource = null)
+        /// <summary>Marks every active ban on the target as revoked. Returns the revoked records.</summary>
+        public List<BanRecord> Revoke(BanTargetType type, string target, BanSource? onlySource = null)
         {
+            var normalized = BanHasher.Normalize(type, target);
             lock (_lock)
             {
-                var hits = _data.Bans.Where(b => !b.Revoked && b.TargetHash == targetHash && (onlySource == null || b.Source == onlySource)).ToList();
+                var hits = _data.Bans.Where(b => !b.Revoked && b.SameTarget(type, normalized) && (onlySource == null || b.Source == onlySource)).ToList();
                 foreach (var b in hits) b.Revoked = true;
                 if (hits.Count > 0) { RebuildIndex(); Save(); }
                 return hits;
             }
         }
 
-        /// <summary>True if an active ban already exists for this hash (used for overlap checks).</summary>
-        public bool HasActive(string targetHash)
+        /// <summary>
+        /// True if an active ban (any source) has this entry HMAC under the given relation key.
+        /// The HMAC set is built on demand per key and reused until the bans change (or a minute passes, for expiries).
+        /// </summary>
+        public bool HasActiveHmac(byte[] relationKey, string entryHmac)
         {
-            lock (_lock) return _hashIndex.Contains(targetHash);
+            var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            var cacheKey = Convert.ToBase64String(relationKey);
+            lock (_lock)
+            {
+                if (!_hmacCache.TryGetValue(cacheKey, out var cached) || cached.Revision != _revision || cached.Bucket != now / 60)
+                {
+                    var set = new HashSet<string>(_data.Bans.Where(b => b.IsActive(now)).Select(b => BanHasher.Hmac(b.TargetType, b.Target, relationKey)));
+                    cached = new HmacSet { Revision = _revision, Bucket = now / 60, Set = set };
+                    _hmacCache[cacheKey] = cached;
+                }
+                return cached.Set.Contains(entryHmac);
+            }
         }
 
         /// <summary>Finds an active remote ban for a connecting player. Local bans are enforced by the game itself.</summary>
-        public BanRecord FindActiveRemote(string userIdHash, string ipHash)
+        public BanRecord FindActiveRemote(string userId, string ip)
         {
             var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            var u = string.IsNullOrEmpty(userId) ? null : BanHasher.Normalize(BanTargetType.UserId, userId);
+            var i = string.IsNullOrEmpty(ip) ? null : BanHasher.Normalize(BanTargetType.IP, ip);
             lock (_lock)
             {
                 return _data.Bans.FirstOrDefault(b => b.Source == BanSource.Remote && b.IsActive(now)
-                                                      && (b.TargetHash == userIdHash || b.TargetHash == ipHash));
+                                                      && ((u != null && b.SameTarget(BanTargetType.UserId, u)) || (i != null && b.SameTarget(BanTargetType.IP, i))));
             }
         }
 
@@ -194,7 +219,7 @@ namespace SXBR.Bans
                 if (propagation == Propagation.PUBLIC)
                     _data.Outbox.Add(makeBanItem(ban));
                 else
-                    _data.Outbox.RemoveAll(o => o.Kind == "BAN" && o.EntryHmac == ban.TargetHash);
+                    _data.Outbox.RemoveAll(o => o.Kind == "BAN" && o.BanRef == ban.BanRef);
                 Save();
                 return true;
             }
@@ -229,23 +254,6 @@ namespace SXBR.Bans
             }
         }
 
-        /// <summary>Recomputes every target hash, e.g. after the hash key in the server config changed.</summary>
-        public void Rehash(Func<BanTargetType, string, string> hash)
-        {
-            lock (_lock)
-            {
-                foreach (var b in _data.Bans) b.TargetHash = hash(b.TargetType, b.Target);
-                // Items queued before the key arrived carry the old hash; partners would not match them.
-                foreach (var o in _data.Outbox)
-                {
-                    var p = TryReadPayload(o.Payload);
-                    if (p != null) o.EntryHmac = hash(p.TargetType, p.Target);
-                }
-                RebuildIndex();
-                Save();
-            }
-        }
-
         /// <summary>Drops expired and revoked bans older than 30 days so the file does not grow forever.</summary>
         public void Prune()
         {
@@ -260,16 +268,11 @@ namespace SXBR.Bans
             }
         }
 
-        private static BanPayload TryReadPayload(string json)
-        {
-            try { return string.IsNullOrEmpty(json) ? null : JsonSerializer.Deserialize<BanPayload>(json, Json); }
-            catch { return null; }
-        }
-
+        /// <summary>Call after any change to the ban list so cached HMAC sets are rebuilt.</summary>
         private void RebuildIndex()
         {
-            var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-            _hashIndex = new HashSet<string>(_data.Bans.Where(b => b.IsActive(now)).Select(b => b.TargetHash));
+            _revision++;
+            _hmacCache.Clear();
         }
 
         private void Save()

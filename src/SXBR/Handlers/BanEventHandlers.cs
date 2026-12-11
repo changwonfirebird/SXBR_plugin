@@ -24,8 +24,7 @@ namespace SXBR.Handlers
         public void OnBanRevoked(BanRevokedEventArgs ev)
         {
             if (!TryMap(ev.BanType, out var type) || ev.BanDetails == null) return;
-            var hash = BanHasher.Hash(type, ev.BanDetails.Id, _plugin.HashKey);
-            foreach (var revoked in _store.Revoke(hash, BanSource.Local))
+            foreach (var revoked in _store.Revoke(type, ev.BanDetails.Id, BanSource.Local))
             {
                 if (revoked.Propagation == Propagation.PUBLIC)
                     Queue("REVOKE", revoked);
@@ -46,7 +45,6 @@ namespace SXBR.Handlers
                 IssuedAt = TicksToUnix(details.IssuanceTime),
                 ExpiresAt = TicksToUnix(details.Expires),
                 Propagation = _plugin.Config.DefaultPropagation,
-                TargetHash = BanHasher.Hash(type, details.Id, _plugin.HashKey),
             });
 
             _plugin.Debug("Recorded " + record.Propagation + " ban " + record.BanRef + ".");
@@ -71,7 +69,7 @@ namespace SXBR.Handlers
             return new OutgoingItem
             {
                 Kind = kind,
-                EntryHmac = record.TargetHash,
+                BanRef = record.BanRef,
                 Payload = JsonSerializer.Serialize(payload, LocalBanStore.Json),
             };
         }
