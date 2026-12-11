@@ -46,6 +46,9 @@ namespace SXBR.Relay
         private async Task RunAsync(CancellationToken ct)
         {
             var interval = TimeSpan.FromSeconds(Math.Max(30, _plugin.Config.ReportIntervalSeconds));
+            // Give the main thread a moment to take the first stats sample.
+            try { await Task.Delay(TimeSpan.FromSeconds(6), ct).ConfigureAwait(false); }
+            catch (OperationCanceledException) { return; }
             while (!ct.IsCancellationRequested)
             {
                 try

@@ -31,8 +31,10 @@ namespace SXBR.Handlers
         {
             if (!GameBans.TryMap(ev.BanType, out var type) || ev.BanDetails == null || string.IsNullOrEmpty(ev.BanDetails.Id)) return;
             // Lifted in the game (by an admin or by SXBR itself): the ban is gone whatever its source.
+            // Relay the stored record so the REVOKE carries the same content as the BAN it lifts.
+            var stored = _store.FindActive(type, BanTarget.Normalize(type, ev.BanDetails.Id));
             _store.Revoke(type, ev.BanDetails.Id);
-            Relay("REVOKE", GameBans.ToRecord(type, ev.BanDetails, BanScope.LOCAL, BanSource.Local));
+            Relay("REVOKE", stored ?? GameBans.ToRecord(type, ev.BanDetails, BanScope.LOCAL, BanSource.Local));
         }
 
         /// <summary>
