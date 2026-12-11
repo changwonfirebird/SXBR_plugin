@@ -1,0 +1,17 @@
+# Identity check denylist (never commit)
+.identity-denylist
+
+# Build output
+bin/
+obj/
+*.user
+.vs/
+.idea/
+
+# Game assemblies are proprietary: reference them from your install, never commit them
+*.dll
+*.pdb
+
+# Secrets
+.env
+*.pem

@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+set -euo pipefail
+ROOT="$(git rev-parse --show-toplevel)"
+"$ROOT/scripts/check-commit-msg.sh" "$1"
+"$ROOT/scripts/check-identity.sh" --message "$1"

@@ -1,0 +1,50 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net48</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Nullable>disable</Nullable>
+    <AssemblyName>SXBR</AssemblyName>
+    <RootNamespace>SXBR</RootNamespace>
+    <Version>0.1.0</Version>
+    <Authors>changwonfirebird</Authors>
+    <Copyright>Copyright (c) 2026 ChangWonFireBird</Copyright>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+    <!-- Path to SCPSL_Data/Managed of an installed SL 15 dedicated server.
+         The game assemblies are proprietary: they are referenced from your install and never committed. -->
+    <SlManaged Condition="'$(SL_MANAGED)' != ''">$(SL_MANAGED)</SlManaged>
+    <SlManaged Condition="'$(SlManaged)' == ''">C:\SCPSL15\SCPSL_Data\Managed</SlManaged>
+  </PropertyGroup>
+
+  <PropertyGroup>
+    <!-- Compile against the game's own Unity Mono BCL (its mscorlib has Span<T>, which the bundled System.Text.Json needs). -->
+    <DisableImplicitFrameworkReferences>true</DisableImplicitFrameworkReferences>
+    <NoStdLib>true</NoStdLib>
+    <NoCompilerStandardLib>true</NoCompilerStandardLib>
+    <!-- Treat the game's Managed folder as the framework, so no .NET Framework targeting pack is needed (builds on Linux too). -->
+    <FrameworkPathOverride>$(SlManaged)</FrameworkPathOverride>
+  </PropertyGroup>
+
+
+  <ItemGroup>
+    <Reference Include="mscorlib" HintPath="$(SlManaged)\mscorlib.dll" Private="false" />
+    <Reference Include="System" HintPath="$(SlManaged)\System.dll" Private="false" />
+    <Reference Include="System.Core" HintPath="$(SlManaged)\System.Core.dll" Private="false" />
+    <Reference Include="LabApi" HintPath="$(SlManaged)\LabApi.dll" Private="false" />
+    <Reference Include="Northwood.SCPSL" HintPath="$(SlManaged)\Northwood.SCPSL.dll" Private="false" />
+    <Reference Include="LiteNetLib4Mirror" HintPath="$(SlManaged)\LiteNetLib4Mirror.dll" Private="false" />
+    <Reference Include="Mirror" HintPath="$(SlManaged)\Mirror.dll" Private="false" />
+    <Reference Include="UnityEngine.CoreModule" HintPath="$(SlManaged)\UnityEngine.CoreModule.dll" Private="false" />
+    <Reference Include="NorthwoodLib" HintPath="$(SlManaged)\NorthwoodLib.dll" Private="false" />
+    <Reference Include="CommandSystem.Core" HintPath="$(SlManaged)\CommandSystem.Core.dll" Private="false" />
+    <!-- Shipped with the game, so the plugin needs no extra dependencies. -->
+    <Reference Include="System.Net.Http" HintPath="$(SlManaged)\System.Net.Http.dll" Private="false" />
+    <Reference Include="System.Text.Json" HintPath="$(SlManaged)\System.Text.Json.dll" Private="false" />
+    <Reference Include="System.Memory" HintPath="$(SlManaged)\System.Memory.dll" Private="false" />
+    <Reference Include="System.Threading.Tasks.Extensions" HintPath="$(SlManaged)\System.Threading.Tasks.Extensions.dll" Private="false" />
+    <Reference Include="Microsoft.Bcl.AsyncInterfaces" HintPath="$(SlManaged)\Microsoft.Bcl.AsyncInterfaces.dll" Private="false" />
+    <Reference Include="netstandard" HintPath="$(SlManaged)\netstandard.dll" Private="false" />
+  </ItemGroup>
+
+</Project>

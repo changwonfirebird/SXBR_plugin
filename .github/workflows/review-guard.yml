@@ -1,0 +1,52 @@
+name: review-guard
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  guard:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: 검사 범위
+        id: range
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            echo "range=${{ github.event.pull_request.base.sha }}..${{ github.event.pull_request.head.sha }}" >> "$GITHUB_OUTPUT"
+          elif [ "${{ github.event.before }}" = "0000000000000000000000000000000000000000" ]; then
+            # 첫 푸시: 전체 히스토리
+            echo "range=${{ github.sha }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "range=${{ github.event.before }}..${{ github.sha }}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: 신원 검사 (실명, author/committer)
+        env:
+          IDENTITY_DENYLIST: ${{ secrets.IDENTITY_DENYLIST }}
+        run: |
+          if [ -z "$IDENTITY_DENYLIST" ]; then
+            echo "::warning::IDENTITY_DENYLIST 시크릿이 없어 신원 검사를 건너뜁니다. 저장소 Settings > Secrets 에 등록하세요."
+            exit 0
+          fi
+          scripts/check-identity.sh
+          scripts/check-identity.sh --range "${{ steps.range.outputs.range }}"
+
+      - name: 커밋 메시지 형식
+        run: |
+          for sha in $(git rev-list --no-merges "${{ steps.range.outputs.range }}"); do
+            git log -1 --format=%B "$sha" > /tmp/msg
+            scripts/check-commit-msg.sh /tmp/msg
+          done
+
+      - name: 비밀 값 검사 (gitleaks)
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
