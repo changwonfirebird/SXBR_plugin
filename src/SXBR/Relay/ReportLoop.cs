@@ -5,7 +5,6 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using LabApi.Features.Console;
-using LabApi.Features.Wrappers;
 using SXBR.Bans;
 
 namespace SXBR.Relay
@@ -75,7 +74,7 @@ namespace SXBR.Relay
             {
                 PluginVersion = SxbrPlugin.PluginVersion,
                 ConfigVersion = _store.ConfigVersion,
-                Stats = ReadStats(),
+                Stats = MainThreadSampler.Latest,
                 Outgoing = outbox.Select(o => new OutgoingDto { ClientRef = o.ClientRef, Kind = o.Kind, EntryHmac = o.EntryHmac, Payload = o.Payload }).ToList(),
                 BanView = signature == _lastBanViewSignature ? null : banView,
             };
@@ -208,18 +207,6 @@ namespace SXBR.Relay
             }
             signature = string.Join(";", view.Select(v => v.BanRef + "|" + v.TargetDisplay + "|" + v.ExpiresAt?.ToUnixTimeSeconds()));
             return view;
-        }
-
-        private static ReportStats ReadStats()
-        {
-            try
-            {
-                return new ReportStats { PlayerCount = Server.PlayerCount, MaxPlayers = Server.MaxPlayers, Tps = Math.Round(Server.Tps, 1) };
-            }
-            catch
-            {
-                return null;
-            }
         }
 
         private static string Truncate(string s, int max) => s == null || s.Length <= max ? s : s.Substring(0, max);
