@@ -160,8 +160,11 @@ namespace SXBR.Commands
                 return false;
             }
 
+            var canSend = !string.IsNullOrWhiteSpace(plugin.Config.ServerKey) && plugin.RelationKeys.Count > 0;
             response = target == Propagation.PUBLIC
-                ? "Ban " + ban.BanRef.Substring(0, 8) + " is now PUBLIC and will be sent to partner hosts in the next report."
+                ? "Ban " + ban.BanRef.Substring(0, 8) + " is now PUBLIC. " + (canSend
+                    ? "It will be sent to partner hosts in the next report."
+                    : "It waits in the outbox until this server has a key and a sharing relation.")
                 : "Ban " + ban.BanRef.Substring(0, 8) + " is now LOCAL. If it was already sent, partner hosts keep their copy until you revoke the ban.";
             return true;
         }

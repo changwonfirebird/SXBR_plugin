@@ -217,7 +217,10 @@ namespace SXBR.Bans
                 if (ban == null || ban.Propagation == propagation) return false;
                 ban.Propagation = propagation;
                 if (propagation == Propagation.PUBLIC)
+                {
+                    _data.Outbox.RemoveAll(o => o.Kind == "BAN" && o.BanRef == ban.BanRef);
                     _data.Outbox.Add(makeBanItem(ban));
+                }
                 else
                     _data.Outbox.RemoveAll(o => o.Kind == "BAN" && o.BanRef == ban.BanRef);
                 Save();
@@ -225,9 +228,19 @@ namespace SXBR.Bans
             }
         }
 
+        /// <summary>
+        /// Queues an item, folding it into unsent items for the same ban: a newer BAN replaces an unsent BAN,
+        /// and a REVOKE cancels an unsent BAN outright (partners never saw it, so there is nothing to lift).
+        /// </summary>
         public void Enqueue(OutgoingItem item)
         {
-            lock (_lock) { _data.Outbox.Add(item); Save(); }
+            lock (_lock)
+            {
+                var hadUnsentBan = item.BanRef != null && _data.Outbox.RemoveAll(o => o.BanRef == item.BanRef && o.Kind == "BAN") > 0;
+                if (!(item.Kind == "REVOKE" && hadUnsentBan))
+                    _data.Outbox.Add(item);
+                Save();
+            }
         }
 
         public List<OutgoingItem> PeekOutbox(int max)
