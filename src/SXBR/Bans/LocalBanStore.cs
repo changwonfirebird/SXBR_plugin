@@ -47,10 +47,26 @@ namespace SXBR.Bans
             lock (_lock)
             {
                 if (File.Exists(_path))
-                    _data = JsonSerializer.Deserialize<Data>(File.ReadAllText(_path), Json) ?? new Data();
+                {
+                    try
+                    {
+                        _data = JsonSerializer.Deserialize<Data>(File.ReadAllText(_path), Json) ?? new Data();
+                    }
+                    catch (Exception ex)
+                    {
+                        // Keep the plugin (and the game's own bans) running; set the unreadable file aside for the admin.
+                        var backup = _path + ".corrupt-" + DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+                        File.Move(_path, backup);
+                        _data = new Data();
+                        LoadError = "Could not read " + _path + " (" + ex.Message + "). It was moved to " + backup + " and an empty store was started.";
+                    }
+                }
                 RebuildIndex();
             }
         }
+
+        /// <summary>Set when the data file could not be read at load time.</summary>
+        public string LoadError { get; private set; }
 
         public int? ConfigVersion { get { lock (_lock) return _data.ConfigVersion; } }
         public string ConfigJson { get { lock (_lock) return _data.ConfigJson; } }
@@ -134,6 +150,56 @@ namespace SXBR.Bans
             lock (_lock) return _data.Bans.Where(b => b.IsActive(now)).ToList();
         }
 
+        public BanStoreCounts Counts()
+        {
+            var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            lock (_lock)
+            {
+                var active = _data.Bans.Where(b => b.IsActive(now)).ToList();
+                return new BanStoreCounts
+                {
+                    LocalLocal = active.Count(b => b.Source == BanSource.Local && b.Propagation == Propagation.LOCAL),
+                    LocalPublic = active.Count(b => b.Source == BanSource.Local && b.Propagation == Propagation.PUBLIC),
+                    Remote = active.Count(b => b.Source == BanSource.Remote),
+                    Outbox = _data.Outbox.Count,
+                    PendingReviews = _data.PendingReviews.Count,
+                };
+            }
+        }
+
+        /// <summary>Active bans matching a ban reference prefix (case-insensitive).</summary>
+        public List<BanRecord> FindActiveByRef(string refPrefix)
+        {
+            var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            lock (_lock)
+            {
+                return _data.Bans.Where(b => b.IsActive(now) && b.BanRef.StartsWith(refPrefix, StringComparison.OrdinalIgnoreCase)).ToList();
+            }
+        }
+
+        /// <summary>
+        /// Changes the propagation of a local ban. LOCAL to PUBLIC queues the ban for delivery.
+        /// PUBLIC to LOCAL drops it from the outbox if not sent yet; copies partners already received stay with them,
+        /// because remote sharing is delivery, not sync (a revoke is the only way to lift them).
+        /// Returns false if the ban is not an active local ban or already has that propagation.
+        /// </summary>
+        public bool SetPropagation(string banRef, Propagation propagation, Func<BanRecord, OutgoingItem> makeBanItem)
+        {
+            var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            lock (_lock)
+            {
+                var ban = _data.Bans.FirstOrDefault(b => b.BanRef == banRef && b.Source == BanSource.Local && b.IsActive(now));
+                if (ban == null || ban.Propagation == propagation) return false;
+                ban.Propagation = propagation;
+                if (propagation == Propagation.PUBLIC)
+                    _data.Outbox.Add(makeBanItem(ban));
+                else
+                    _data.Outbox.RemoveAll(o => o.Kind == "BAN" && o.EntryHmac == ban.TargetHash);
+                Save();
+                return true;
+            }
+        }
+
         public void Enqueue(OutgoingItem item)
         {
             lock (_lock) { _data.Outbox.Add(item); Save(); }
@@ -169,6 +235,12 @@ namespace SXBR.Bans
             lock (_lock)
             {
                 foreach (var b in _data.Bans) b.TargetHash = hash(b.TargetType, b.Target);
+                // Items queued before the key arrived carry the old hash; partners would not match them.
+                foreach (var o in _data.Outbox)
+                {
+                    var p = TryReadPayload(o.Payload);
+                    if (p != null) o.EntryHmac = hash(p.TargetType, p.Target);
+                }
                 RebuildIndex();
                 Save();
             }
@@ -188,6 +260,12 @@ namespace SXBR.Bans
             }
         }
 
+        private static BanPayload TryReadPayload(string json)
+        {
+            try { return string.IsNullOrEmpty(json) ? null : JsonSerializer.Deserialize<BanPayload>(json, Json); }
+            catch { return null; }
+        }
+
         private void RebuildIndex()
         {
             var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
@@ -201,5 +279,14 @@ namespace SXBR.Bans
             if (File.Exists(_path)) File.Replace(tmp, _path, null);
             else File.Move(tmp, _path);
         }
+    }
+
+    public sealed class BanStoreCounts
+    {
+        public int LocalLocal { get; set; }
+        public int LocalPublic { get; set; }
+        public int Remote { get; set; }
+        public int Outbox { get; set; }
+        public int PendingReviews { get; set; }
     }
 }
