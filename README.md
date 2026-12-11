@@ -5,7 +5,7 @@ deliver them to each other, and enforces the bans it receives.
 
 - Target: SCP:SL 15 dedicated server, LabAPI 1.2.0 (.NET Framework 4.8 / Unity Mono)
 - Dashboard and API: https://sxbr.abmj.it.kr (`/api`)
-- Status: **0.1.0, basic implementation**. The dashboard is not live yet.
+- Status: **0.2.0, basic implementation**. The dashboard is not live yet.
 
 ## What it does
 
@@ -32,6 +32,18 @@ The plugin does **not** collect player join/leave history.
 3. Start the server once to generate the config, then set `server_key` from the dashboard.
 
 Without a server key the plugin only records bans locally. With a key but no dashboard settings it checks for settings every cycle and does nothing else.
+
+## Commands
+
+Run in the Remote Admin console or the server console.
+
+| Command | Permission | What it does |
+| --- | --- | --- |
+| `sxbr status` | `sxbr.view` | Server key, dashboard settings, ban and queue counts |
+| `sxbr list [local\|remote] [page]` | `sxbr.view` | Active bans with a short ref, propagation, masked target, expiry and reason |
+| `sxbr propagate <ref> <LOCAL\|PUBLIC>` | `sxbr.manage` | Change how a ban issued on this server may travel. `PUBLIC` sends it to partner hosts in the next report. Back to `LOCAL` stops delivery if it was not sent yet; partners that already received it keep it until the ban is revoked. |
+
+`sxbr.manage` includes `sxbr.view`. Grant them in LabAPI's `permissions.yml`. Received bans cannot be forwarded.
 
 ## Config
 

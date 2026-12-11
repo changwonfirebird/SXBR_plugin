@@ -6,7 +6,7 @@
     <Nullable>disable</Nullable>
     <AssemblyName>SXBR</AssemblyName>
     <RootNamespace>SXBR</RootNamespace>
-    <Version>0.1.0</Version>
+    <Version>0.2.0</Version>
     <Authors>changwonfirebird</Authors>
     <Copyright>Copyright (c) 2026 ChangWonFireBird</Copyright>
     <GenerateDocumentationFile>false</GenerateDocumentationFile>

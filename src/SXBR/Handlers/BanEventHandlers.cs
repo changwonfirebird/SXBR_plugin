@@ -54,7 +54,10 @@ namespace SXBR.Handlers
                 Queue("BAN", record);
         }
 
-        private void Queue(string kind, BanRecord record)
+        private void Queue(string kind, BanRecord record) => _store.Enqueue(MakeOutgoing(kind, record));
+
+        /// <summary>Builds a delivery item carrying the ban content for partner hosts.</summary>
+        internal static OutgoingItem MakeOutgoing(string kind, BanRecord record)
         {
             var payload = new BanPayload
             {
@@ -65,12 +68,12 @@ namespace SXBR.Handlers
                 IssuedAt = record.IssuedAt,
                 ExpiresAt = record.ExpiresAt,
             };
-            _store.Enqueue(new OutgoingItem
+            return new OutgoingItem
             {
                 Kind = kind,
                 EntryHmac = record.TargetHash,
                 Payload = JsonSerializer.Serialize(payload, LocalBanStore.Json),
-            });
+            };
         }
 
         private static bool TryMap(BanHandler.BanType banType, out BanTargetType type)

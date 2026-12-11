@@ -20,7 +20,10 @@ namespace SXBR
     /// </summary>
     public sealed class SxbrPlugin : Plugin<SxbrConfig>
     {
-        public const string PluginVersion = "0.1.0";
+        public const string PluginVersion = "0.2.0";
+
+        /// <summary>The enabled plugin, for commands. Null while disabled.</summary>
+        public static SxbrPlugin Instance { get; private set; }
 
         public override string Name => "SXBR";
         public override string Description => "Relays bans between SCP:SL servers that agreed to share them.";
@@ -32,7 +35,11 @@ namespace SXBR
         /// <summary>Key for target hashes from the dashboard settings, or null until configured.</summary>
         public byte[] HashKey { get; private set; }
 
+        /// <summary>The local ban store, for commands.</summary>
+        internal LocalBanStore Store => _store;
+
         private LocalBanStore _store;
+        private UnityEngine.GameObject _sampler;
         private BanEventHandlers _banHandlers;
         private AuthHandler _authHandler;
         private ReportLoop _loop;
@@ -42,7 +49,10 @@ namespace SXBR
             var dataDir = Path.Combine(PathManager.Configs.FullName, Server.Port.ToString(), "SXBR-data");
             _store = new LocalBanStore(dataDir);
             _store.Load();
+            if (_store.LoadError != null) Logger.Error("[SXBR] " + _store.LoadError);
             ReloadHashKey();
+            Instance = this;
+            _sampler = MainThreadSampler.Create();
 
             _banHandlers = new BanEventHandlers(this, _store);
             _authHandler = new AuthHandler(this, _store);
@@ -75,6 +85,10 @@ namespace SXBR
 
             _loop?.Dispose();
             _loop = null;
+
+            if (_sampler != null) UnityEngine.Object.Destroy(_sampler);
+            _sampler = null;
+            Instance = null;
         }
 
         internal void ReloadHashKey()
