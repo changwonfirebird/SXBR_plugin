@@ -38,8 +38,8 @@ scan_text() { # $1 = 설명, stdin = 텍스트
 
 check_people() { # $1 = 커밋 범위
   while IFS=$'\t' read -r sha an cn; do
-    [[ "$an" == "$ALIAS" || "$an" == "Claude" ]] || report "커밋 ${sha:0:8} author 이름이 '$ALIAS'가 아닙니다."
-    [[ "$cn" == "$ALIAS" || "$cn" == "GitHub" ]] || report "커밋 ${sha:0:8} committer 이름이 '$ALIAS'가 아닙니다."
+    [[ "${an,,}" == "$ALIAS" || "$an" == "Claude" ]] || report "커밋 ${sha:0:8} author 이름이 '$ALIAS'가 아닙니다."
+    [[ "${cn,,}" == "$ALIAS" || "$cn" == "GitHub" ]] || report "커밋 ${sha:0:8} committer 이름이 '$ALIAS'가 아닙니다."
   done < <(git log --format='%H%x09%an%x09%cn' "$1")
 }
 
