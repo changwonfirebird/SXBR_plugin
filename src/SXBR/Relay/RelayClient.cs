@@ -25,9 +25,6 @@ namespace SXBR.Relay
         public Task<ReportResponse> ReportAsync(ReportRequest request, CancellationToken ct)
             => SendAsync<ReportResponse>(HttpMethod.Post, "v1/plugin/report", request, ct);
 
-        public Task<DeliveryPayloadResponse> GetDeliveryAsync(long id, CancellationToken ct)
-            => SendAsync<DeliveryPayloadResponse>(HttpMethod.Get, "v1/plugin/deliveries/" + id, null, ct);
-
         public Task PostResultAsync(long id, string result, CancellationToken ct)
             => SendAsync<object>(HttpMethod.Post, "v1/plugin/deliveries/" + id + "/result", new DeliveryResultRequest { Result = result }, ct);
 

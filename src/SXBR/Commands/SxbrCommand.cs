@@ -4,7 +4,6 @@ using System.Text;
 using CommandSystem;
 using LabApi.Features.Permissions;
 using SXBR.Bans;
-using SXBR.Handlers;
 
 namespace SXBR.Commands
 {
@@ -12,8 +11,8 @@ namespace SXBR.Commands
     /// <c>sxbr</c> in the Remote Admin console or the server console.
     /// <list type="bullet">
     /// <item><c>sxbr status</c>: connection and store summary (permission <c>sxbr.view</c>)</item>
-    /// <item><c>sxbr list [local|remote] [page]</c>: active bans, targets masked (permission <c>sxbr.view</c>)</item>
-    /// <item><c>sxbr propagate &lt;ref&gt; &lt;LOCAL|PUBLIC&gt;</c>: change how a ban issued here may travel (permission <c>sxbr.manage</c>)</item>
+    /// <item><c>sxbr list [local|sxbr] [page]</c>: active bans, targets masked (permission <c>sxbr.view</c>)</item>
+    /// <item><c>sxbr scope &lt;ref&gt; &lt;LOCAL|PUBLIC&gt;</c>: whether the dashboard may propagate a ban issued here (permission <c>sxbr.manage</c>)</item>
     /// </list>
     /// </summary>
     [CommandHandler(typeof(RemoteAdminCommandHandler))]
@@ -23,11 +22,11 @@ namespace SXBR.Commands
         public const string ViewPermission = "sxbr.view";
         public const string ManagePermission = "sxbr.manage";
         private const int PageSize = 15;
-        private const string Usage = "Usage: sxbr status | sxbr list [local|remote] [page] | sxbr propagate <ref> <LOCAL|PUBLIC>";
+        private const string Usage = "Usage: sxbr status | sxbr list [local|sxbr] [page] | sxbr scope <ref> <LOCAL|PUBLIC>";
 
         public string Command => "sxbr";
         public string[] Aliases => Array.Empty<string>();
-        public string Description => "SXBR ban relay: status, ban list, per-ban propagation.";
+        public string Description => "SXBR ban relay: status, ban list, per-ban scope.";
 
         public bool Execute(ArraySegment<string> arguments, ICommandSender sender, out string response)
         {
@@ -49,9 +48,9 @@ namespace SXBR.Commands
                 case "list":
                     if (!Allowed(sender, ViewPermission, out response)) return false;
                     return List(plugin.Store, args, out response);
-                case "propagate":
+                case "scope":
                     if (!Allowed(sender, ManagePermission, out response)) return false;
-                    return Propagate(plugin, args, out response);
+                    return SetScope(plugin.Store, args, out response);
                 default:
                     response = Usage;
                     return false;
@@ -72,15 +71,19 @@ namespace SXBR.Commands
 
         private static string Status(SxbrPlugin plugin)
         {
-            var c = plugin.Store.Counts();
+            var bans = plugin.Store.ActiveBans();
+            var store = plugin.Store;
             var sb = new StringBuilder();
             sb.AppendLine("SXBR " + SxbrPlugin.PluginVersion);
             sb.AppendLine("Server key: " + (string.IsNullOrWhiteSpace(plugin.Config.ServerKey) ? "not set (recording locally only)" : "set"));
-            sb.AppendLine("Dashboard settings: " + (plugin.Store.ConfigVersion is int v ? "v" + v : "none yet"));
-            sb.AppendLine("Sharing relations: " + plugin.RelationKeys.Count + (plugin.RelationKeys.Count == 0 ? " (PUBLIC bans wait until a relation exists)" : ""));
-            sb.AppendLine("Default propagation: " + plugin.Config.DefaultPropagation);
-            sb.AppendLine("Active bans: " + c.LocalLocal + " local LOCAL, " + c.LocalPublic + " local PUBLIC, " + c.Remote + " received");
-            sb.Append("Waiting to send: " + c.Outbox + ", waiting for review: " + c.PendingReviews);
+            sb.AppendLine("Dashboard settings: " + (store.ConfigVersion is int v
+                ? "v" + v + ", group " + store.GroupId + (store.IsMain ? ", main server" : ", not the main server")
+                : "none yet (add this server to a group in the dashboard)"));
+            sb.AppendLine("Default scope for new bans: " + plugin.Config.DefaultScope);
+            sb.Append("Active bans: "
+                      + bans.Count(b => b.Source == BanSource.Local && b.Scope == BanScope.LOCAL) + " LOCAL, "
+                      + bans.Count(b => b.Source == BanSource.Local && b.Scope == BanScope.PUBLIC) + " PUBLIC, "
+                      + bans.Count(b => b.Source == BanSource.Sxbr) + " received through SXBR");
             return sb.ToString();
         }
 
@@ -91,7 +94,7 @@ namespace SXBR.Commands
             foreach (var a in args.Skip(1))
             {
                 if (a.Equals("local", StringComparison.OrdinalIgnoreCase)) source = BanSource.Local;
-                else if (a.Equals("remote", StringComparison.OrdinalIgnoreCase)) source = BanSource.Remote;
+                else if (a.Equals("sxbr", StringComparison.OrdinalIgnoreCase)) source = BanSource.Sxbr;
                 else if (!int.TryParse(a, out page) || page < 1)
                 {
                     response = Usage;
@@ -112,8 +115,8 @@ namespace SXBR.Commands
             {
                 sb.AppendLine(string.Join("  ",
                     b.BanRef.Substring(0, 8),
-                    b.Source == BanSource.Local ? b.Propagation.ToString() : "RECEIVED",
-                    BanHasher.Mask(b.TargetType, b.Target),
+                    b.Source == BanSource.Local ? b.Scope.ToString() : "SXBR",
+                    BanTarget.Mask(b.TargetType, b.Target),
                     string.IsNullOrEmpty(b.Nickname) ? "-" : b.Nickname,
                     "until " + FormatExpiry(b.ExpiresAt),
                     Truncate(b.Reason, 60)));
@@ -122,55 +125,47 @@ namespace SXBR.Commands
             return true;
         }
 
-        private static bool Propagate(SxbrPlugin plugin, string[] args, out string response)
+        private static bool SetScope(LocalBanStore store, string[] args, out string response)
         {
-            if (args.Length != 3 || args[1].Length < 4 || !Enum.TryParse(args[2], true, out Propagation target))
+            if (args.Length != 3 || args[1].Length < 4 || !Enum.TryParse(args[2], true, out BanScope target))
             {
-                response = "Usage: sxbr propagate <ref (first 4+ characters from sxbr list)> <LOCAL|PUBLIC>";
+                response = "Usage: sxbr scope <ref (first 4+ characters from sxbr list)> <LOCAL|PUBLIC>";
                 return false;
             }
 
-            var matches = plugin.Store.FindActiveByRef(args[1]);
-            if (matches.Count == 0)
+            var matches = store.FindActiveByRef(args[1]);
+            if (matches.Count != 1)
             {
-                response = "No active ban starts with " + args[1] + ".";
-                return false;
-            }
-            if (matches.Count > 1)
-            {
-                response = "More than one ban starts with " + args[1] + ". Use more characters.";
+                response = matches.Count == 0 ? "No active ban starts with " + args[1] + "." : "More than one ban starts with " + args[1] + ". Use more characters.";
                 return false;
             }
 
             var ban = matches[0];
-            if (ban.Source == BanSource.Remote)
+            var shortRef = ban.BanRef.Substring(0, 8);
+            if (ban.Source == BanSource.Sxbr)
             {
-                response = "Received bans are never forwarded, so their propagation cannot be changed.";
+                response = "Bans received through SXBR are never propagated again, so their scope cannot be changed.";
                 return false;
             }
-            if (ban.Propagation == target)
+            if (ban.Scope == target)
             {
-                response = "Ban " + ban.BanRef.Substring(0, 8) + " is already " + target + ".";
+                response = "Ban " + shortRef + " is already " + target + ".";
+                return false;
+            }
+            if (!store.SetScope(ban.BanRef, target))
+            {
+                response = "Ban " + shortRef + " could not be changed (it may have just expired or been revoked).";
                 return false;
             }
 
-            if (!plugin.Store.SetPropagation(ban.BanRef, target, b => BanEventHandlers.MakeOutgoing("BAN", b)))
-            {
-                response = "Ban " + ban.BanRef.Substring(0, 8) + " could not be changed (it may have just expired or been revoked).";
-                return false;
-            }
-
-            var canSend = !string.IsNullOrWhiteSpace(plugin.Config.ServerKey) && plugin.RelationKeys.Count > 0;
-            response = target == Propagation.PUBLIC
-                ? "Ban " + ban.BanRef.Substring(0, 8) + " is now PUBLIC. " + (canSend
-                    ? "It will be sent to partner hosts in the next report."
-                    : "It waits in the outbox until this server has a key and a sharing relation.")
-                : "Ban " + ban.BanRef.Substring(0, 8) + " is now LOCAL. If it was already sent, partner hosts keep their copy until you revoke the ban.";
+            response = target == BanScope.PUBLIC
+                ? "Ban " + shortRef + " is now PUBLIC. The dashboard can propagate it once the group's main server reports it."
+                : "Ban " + shortRef + " is now LOCAL. Groups that already received it keep it until a revoke is propagated.";
             return true;
         }
 
-        private static string FormatExpiry(long unix)
-            => unix >= 253402300799 ? "permanent" : DateTimeOffset.FromUnixTimeSeconds(unix).UtcDateTime.ToString("yyyy-MM-dd HH:mm") + " UTC";
+        private static string FormatExpiry(DateTimeOffset? expires)
+            => expires == null ? "permanent" : expires.Value.UtcDateTime.ToString("yyyy-MM-dd HH:mm") + " UTC";
 
         private static string Truncate(string s, int max)
             => string.IsNullOrEmpty(s) ? "-" : s.Length <= max ? s : s.Substring(0, max - 3) + "...";

@@ -6,27 +6,33 @@ using System.Threading;
 using System.Threading.Tasks;
 using LabApi.Features.Console;
 using SXBR.Bans;
+using SXBR.Handlers;
 
 namespace SXBR.Relay
 {
     /// <summary>
-    /// Every ReportIntervalSeconds: send stats, queued PUBLIC bans and the dashboard summary; apply config and incoming deliveries.
-    /// Runs on a background task so the game thread never waits on the network.
+    /// Every ReportIntervalSeconds: send stats (and, on the group's main server, the ban list and requested originals);
+    /// apply settings and incoming deliveries. Network work runs on a background task; game work is handed to the main thread.
     /// </summary>
     public sealed class ReportLoop : IDisposable
     {
         private readonly SxbrPlugin _plugin;
         private readonly LocalBanStore _store;
+        private readonly BanEventHandlers _bans;
         private readonly RelayClient _client;
+        private readonly int _port;
         private readonly CancellationTokenSource _cts = new CancellationTokenSource();
+        private List<string> _exportRequests = new List<string>();
         private string _lastBanViewSignature;
         private bool _warnedUnconfigured;
 
-        public ReportLoop(SxbrPlugin plugin, LocalBanStore store, RelayClient client)
+        public ReportLoop(SxbrPlugin plugin, LocalBanStore store, BanEventHandlers bans, RelayClient client, int port)
         {
             _plugin = plugin;
             _store = store;
+            _bans = bans;
             _client = client;
+            _port = port;
         }
 
         public void Start() => Task.Run(() => RunAsync(_cts.Token));
@@ -52,7 +58,7 @@ namespace SXBR.Relay
                 }
                 catch (RelayException ex) when (ex.Status == 401)
                 {
-                    Logger.Error("[SXBR] Server key was rejected (401). Check ServerKey in the plugin config.");
+                    Logger.Error("[SXBR] Server key was rejected (" + ex.Message + "). Check ServerKey in the plugin config.");
                 }
                 catch (Exception ex)
                 {
@@ -67,174 +73,149 @@ namespace SXBR.Relay
         private async Task TickAsync(CancellationToken ct)
         {
             _store.Prune();
-            var keys = _plugin.RelationKeys;
-            // Without a sharing relation there is nobody to deliver to; keep the outbox until one exists.
-            var outbox = keys.Count == 0 ? new List<OutgoingItem>() : _store.PeekOutbox(200);
-            var outgoing = new List<OutgoingDto>();
-            foreach (var o in outbox)
-            {
-                var p = ReadPayload(o.Payload);
-                if (p == null || string.IsNullOrEmpty(p.Target)) continue; // unreadable item: dropped below with the rest
-                outgoing.Add(new OutgoingDto
-                {
-                    ClientRef = o.ClientRef,
-                    Kind = o.Kind,
-                    EntryHmacs = keys.ToDictionary(k => k.Key.ToString(), k => BanHasher.Hmac(p.TargetType, p.Target, k.Value)),
-                    Payload = o.Payload,
-                });
-            }
-            var banView = BuildBanView(out var signature);
+            var main = _store.IsMain;
 
             var request = new ReportRequest
             {
                 PluginVersion = SxbrPlugin.PluginVersion,
+                Port = _port,
                 ConfigVersion = _store.ConfigVersion,
-                Stats = MainThreadSampler.Latest,
-                Outgoing = outgoing,
-                BanView = signature == _lastBanViewSignature ? null : banView,
+                Stats = MainThread.Stats,
             };
 
-            var response = await _client.ReportAsync(request, ct).ConfigureAwait(false);
+            string signature = null;
+            var answered = new List<string>();
+            if (main)
+            {
+                var view = BuildBanView(out signature);
+                request.BanView = signature == _lastBanViewSignature ? null : view;
+                BuildExports(_exportRequests, out var exports, out var missing);
+                request.Exports = exports.Count > 0 ? exports : null;
+                request.Missing = missing.Count > 0 ? missing : null;
+                answered.AddRange(_exportRequests);
+            }
 
-            // The server stores outgoing items idempotently by clientRef, so they can be dropped once the call succeeded.
-            _store.RemoveFromOutbox(outbox.Select(o => o.ClientRef));
-            _lastBanViewSignature = signature;
+            var response = await _client.ReportAsync(request, ct).ConfigureAwait(false);
+            if (main) _lastBanViewSignature = signature;
+            _exportRequests = _exportRequests.Except(answered).ToList();
 
             if (response == null) return;
             if (!response.Configured)
             {
                 if (!_warnedUnconfigured)
-                    Logger.Info("[SXBR] This server has no settings in the dashboard yet. Waiting (checked every cycle).");
+                    Logger.Info("[SXBR] This server is not in a group yet. Add it to a group in the dashboard (checked every cycle).");
                 _warnedUnconfigured = true;
                 return;
             }
             _warnedUnconfigured = false;
 
             if (response.Config != null)
-                ApplyConfig(response.Config);
+            {
+                var wasMain = _store.IsMain;
+                _store.SetConfig(response.Config.Version, response.Config.GroupId, response.Config.Main);
+                if (response.Config.Main && !wasMain) _lastBanViewSignature = null; // send the full list on the next report
+                Logger.Info("[SXBR] Applied dashboard settings v" + response.Config.Version + ": group " + response.Config.GroupId
+                            + (response.Config.Main ? ", main server." : ", not the main server (reports status only)."));
+            }
+
+            // Answered on the next report; the server repeats a request until it gets an answer.
+            _exportRequests = (response.ExportRequests ?? new List<string>()).Distinct().ToList();
 
             foreach (var delivery in response.Incoming ?? new List<IncomingDelivery>())
             {
                 try
                 {
-                    await HandleIncomingAsync(delivery, ct).ConfigureAwait(false);
+                    var result = await HandleIncomingAsync(delivery).ConfigureAwait(false);
+                    await _client.PostResultAsync(delivery.DeliveryId, result, ct).ConfigureAwait(false);
+                    _plugin.Debug("Delivery " + delivery.DeliveryId + " (" + delivery.Kind + "): " + result + ".");
                 }
-                catch (Exception ex)
+                catch (Exception ex) when (!(ex is OperationCanceledException))
                 {
                     Logger.Warn("[SXBR] Delivery " + delivery.DeliveryId + " failed, will be offered again: " + ex.Message);
                 }
             }
         }
 
-        private void ApplyConfig(ConfigPayload config)
+        private async Task<string> HandleIncomingAsync(IncomingDelivery delivery)
         {
-            _store.SetConfig(config.Version, config.Json);
-            _plugin.ReloadRelationKeys();
-            Logger.Info("[SXBR] Applied dashboard settings v" + config.Version + ".");
-        }
-
-        private async Task HandleIncomingAsync(IncomingDelivery delivery, CancellationToken ct)
-        {
-            if (delivery.State == "PENDING_REVIEW")
-            {
-                // Confirm-before-apply route: keep it until an admin decides in the dashboard.
-                _store.AddPendingReview(new PendingReview
-                {
-                    DeliveryId = delivery.DeliveryId,
-                    RelationId = delivery.RelationId,
-                    Kind = delivery.Kind,
-                    EntryHmac = delivery.EntryHmac,
-                    Payload = delivery.Payload,
-                    ReceivedAt = DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
-                });
-                _plugin.Debug("Delivery " + delivery.DeliveryId + " is waiting for review.");
-                return;
-            }
-
-            if (delivery.RelationId == null || !_plugin.RelationKeys.TryGetValue(delivery.RelationId.Value, out var key))
-            {
-                // Settings may be one cycle behind the relation; it will be offered again.
-                Logger.Warn("[SXBR] Delivery " + delivery.DeliveryId + " uses relation " + delivery.RelationId + ", which is not in this server's settings yet. Skipping for now.");
-                return;
-            }
-
-            var overlaps = _store.HasActiveHmac(key, delivery.EntryHmac);
-
-            if (delivery.Kind == "BAN" && overlaps)
-            {
-                // We already hold a ban for this target: let an admin compare instead of applying blindly.
-                await _client.PostResultAsync(delivery.DeliveryId, "CONFLICT", ct).ConfigureAwait(false);
-                return;
-            }
-
-            if (delivery.Kind == "REVOKE" && !overlaps)
-            {
-                await _client.PostResultAsync(delivery.DeliveryId, "APPLIED", ct).ConfigureAwait(false);
-                return;
-            }
-
-            var full = await _client.GetDeliveryAsync(delivery.DeliveryId, ct).ConfigureAwait(false);
-            var payload = ReadPayload(full?.Payload);
-            if (payload == null || string.IsNullOrEmpty(payload.Target)
-                || BanHasher.Hmac(payload.TargetType, payload.Target, key) != delivery.EntryHmac)
-            {
-                await _client.PostResultAsync(delivery.DeliveryId, "REJECTED", ct).ConfigureAwait(false);
-                return;
-            }
+            var payload = ReadPayload(delivery.Payload);
+            if (payload == null || string.IsNullOrWhiteSpace(payload.Target)) return "REJECTED";
+            payload.Target = BanTarget.Normalize(payload.TargetType, payload.Target);
 
             if (delivery.Kind == "REVOKE")
             {
-                _store.Revoke(payload.TargetType, payload.Target, BanSource.Remote);
-            }
-            else
-            {
-                _store.AddRemote(new BanRecord
+                return await MainThread.Run(() =>
                 {
-                    Source = BanSource.Remote,
-                    TargetType = payload.TargetType,
-                    Target = BanHasher.Normalize(payload.TargetType, payload.Target),
-                    Nickname = payload.Nickname,
-                    Reason = payload.Reason,
-                    IssuedAt = payload.IssuedAt,
-                    ExpiresAt = payload.ExpiresAt,
-                    Propagation = Propagation.LOCAL, // received bans are never forwarded again
-                    DeliveryId = delivery.DeliveryId,
-                    RelationId = delivery.RelationId,
-                });
+                    // Only bans that came through SXBR are lifted; bans issued here stay.
+                    if (_store.FindActive(payload.TargetType, payload.Target, BanSource.Sxbr) != null)
+                    {
+                        GameBans.Remove(payload.TargetType, payload.Target);
+                        _store.Revoke(payload.TargetType, payload.Target, BanSource.Sxbr);
+                    }
+                    return "APPLIED";
+                }).ConfigureAwait(false);
             }
-            await _client.PostResultAsync(delivery.DeliveryId, "APPLIED", ct).ConfigureAwait(false);
+
+            if (delivery.Kind != "BAN") return "REJECTED";
+            if (payload.ExpiresAt != null && payload.ExpiresAt <= DateTimeOffset.UtcNow) return "REJECTED";
+
+            return await MainThread.Run(() =>
+            {
+                if (_store.HasDelivery(delivery.DeliveryId)) return "APPLIED"; // result was lost last time
+                if (GameBans.IsBanned(payload.TargetType, payload.Target)) return "DUPLICATE";
+                if (_bans.ApplyReceived(payload, delivery.DeliveryId) == null) return "REJECTED";
+                var kicked = GameBans.KickMatching(payload.TargetType, payload.Target, string.IsNullOrEmpty(payload.Reason) ? "Banned (SXBR)" : payload.Reason);
+                if (kicked > 0) _plugin.Debug("Disconnected " + kicked + " online player(s) for delivery " + delivery.DeliveryId + ".");
+                return "APPLIED";
+            }).ConfigureAwait(false);
+        }
+
+        private void BuildExports(List<string> refs, out List<ExportDto> exports, out List<string> missing)
+        {
+            exports = new List<ExportDto>();
+            missing = new List<string>();
+            var now = DateTimeOffset.UtcNow;
+            foreach (var r in refs)
+            {
+                var b = _store.FindByRef(r);
+                if (b == null || !b.IsActive(now) || b.Source != BanSource.Local || b.Scope != BanScope.PUBLIC)
+                    missing.Add(r);
+                else
+                    exports.Add(new ExportDto { BanRef = b.BanRef, Payload = JsonSerializer.Serialize(BanPayload.From(b), LocalBanStore.Json) });
+            }
         }
 
         private List<BanViewDto> BuildBanView(out string signature)
         {
-            var config = _plugin.Config;
+            var mask = _plugin.Config.MaskInDashboard;
             var view = new List<BanViewDto>();
-            if (config.ShowBansInDashboard)
+            foreach (var b in _store.ActiveBans().OrderBy(b => b.IssuedAt))
             {
-                foreach (var b in _store.ActiveBans())
+                var received = b.Source == BanSource.Sxbr;
+                // LOCAL bans issued here are listed without content. Received bans are shown (masked if set) but stay LOCAL.
+                var hidden = !received && b.Scope == BanScope.LOCAL;
+                view.Add(new BanViewDto
                 {
-                    var isLocal = b.Propagation == Propagation.LOCAL;
-                    view.Add(new BanViewDto
-                    {
-                        BanRef = b.BanRef,
-                        // LOCAL bans are listed without their content so the dashboard cannot read or share them.
-                        TargetDisplay = isLocal ? null : config.MaskInDashboard ? BanHasher.Mask(b.TargetType, b.Target) : b.Target,
-                        Reason = isLocal ? null : Truncate(b.Reason, 500),
-                        ExpiresAt = DateTimeOffset.FromUnixTimeSeconds(Math.Min(b.ExpiresAt, 253402300799)),
-                        Propagation = b.Propagation.ToString(),
-                    });
-                }
+                    BanRef = b.BanRef,
+                    TargetType = b.TargetType.ToString(),
+                    TargetDisplay = hidden ? null : mask ? BanTarget.Mask(b.TargetType, b.Target) : b.Target,
+                    Reason = hidden ? null : Truncate(b.Reason, 500),
+                    IssuedAt = b.IssuedAt,
+                    ExpiresAt = b.ExpiresAt,
+                    Scope = received ? BanScope.LOCAL.ToString() : b.Scope.ToString(),
+                    Origin = received ? "SXBR" : "LOCAL",
+                });
             }
-            signature = string.Join(";", view.Select(v => v.BanRef + "|" + v.TargetDisplay + "|" + v.ExpiresAt?.ToUnixTimeSeconds()));
+            signature = string.Join(";", view.Select(v => v.BanRef + "|" + v.Scope + "|" + v.TargetDisplay + "|" + v.Reason + "|" + v.ExpiresAt?.ToUnixTimeSeconds()));
             return view;
         }
-
-        private static string Truncate(string s, int max) => s == null || s.Length <= max ? s : s.Substring(0, max);
 
         private static BanPayload ReadPayload(string json)
         {
             try { return string.IsNullOrEmpty(json) ? null : JsonSerializer.Deserialize<BanPayload>(json, LocalBanStore.Json); }
             catch (JsonException) { return null; }
         }
+
+        private static string Truncate(string s, int max) => s == null || s.Length <= max ? s : s.Substring(0, max);
     }
 }

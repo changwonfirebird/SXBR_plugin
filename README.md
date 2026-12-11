@@ -1,51 +1,52 @@
 # SXBR plugin
 
-LabAPI plugin for **SXBR (SCP:SL Cross-server Ban Relay)**. It lets SCP:SL servers that agreed to share bans
-deliver them to each other, and enforces the bans it receives.
+LabAPI plugin for **SXBR (SCP:SL Cross-server Ban Relay)**. Server owners group their servers in the SXBR dashboard,
+agree to share with other groups, and pick bans to send to them. This plugin reports the bans, hands over the ones you pick,
+and writes the bans you receive into the game's own ban list.
 
 - Target: SCP:SL 15 dedicated server, LabAPI 1.2.0 (.NET Framework 4.8 / Unity Mono)
 - Dashboard and API: https://sxbr.abmj.it.kr (`/api`)
-- Status: **0.2.0, basic implementation**. The dashboard is not live yet.
+- Status: **0.3.0**. The dashboard is not live yet.
 
-## What it does
+## How it works
 
 | Feature | Notes |
 | --- | --- |
-| Local ban store | Every ban issued on this server (`BanIssued` / `BanUpdated` / `BanRevoked`) is kept in `Configs/<port>/SXBR-data/sxbr-data.json`. Ban originals stay on your machine. |
-| Propagation | `LOCAL` bans never leave this host and are listed in the dashboard without content. `PUBLIC` bans are queued and delivered to partner hosts. |
-| Report (every 60 s) | One stateless HTTPS call: server stats, queued PUBLIC bans, the dashboard summary. The response carries dashboard settings and incoming deliveries. |
-| Incoming deliveries | Auto route: the plugin first compares the delivery's entry HMAC with its own bans, hashed with that sharing relation's key. No overlap → fetch, verify, apply. Overlap → reported as a conflict and moved to manual review. Review route: kept until an admin decides in the dashboard. |
-| Enforcement | Players matching a received ban are rejected at pre-authentication. Players whose central auth flags say bans must be ignored (`IgnoreBans`, `NorthwoodStaff`) are never blocked. |
+| Ban list | Bans in the game's ban files (`BanIssued` / `BanUpdated` / `BanRevoked`, plus the existing list at startup) are tracked in `Configs/<port>/SXBR-data/sxbr-data.json` with a scope and a source. |
+| Scope | `LOCAL` bans are never propagated and appear in the dashboard without content. `PUBLIC` bans can be picked in the dashboard and sent to groups you share with. Nothing is sent automatically, not even inside your own group. |
+| Report (every 60 s) | One stateless HTTPS call with the server port and stats. Only the group's **main server** also sends the ban list, hands over the originals the dashboard asked for, and receives bans. |
+| Receiving | The main server compares each received ban with the game's ban list (normalized user ID or IP). Already banned → `DUPLICATE`. Otherwise it is added to the game's ban list with issuer `SXBR`, matching online players are disconnected, and the result is `APPLIED`. Your other servers pick it up the way they already share bans. |
+| Revokes | A received revoke lifts only a ban that came through SXBR. Bans issued on your server are never lifted by someone else. |
+| Enforcement | The game's own ban check. Players whose central auth lets them ignore bans (e.g. Northwood staff) are let in by the game, and SXBR never disconnects Northwood staff. |
 
 The plugin does **not** collect player join/leave history.
 
 ### How data is handled
 
-- A `PUBLIC` ban (user ID or IP, nickname, reason, times) is sent over HTTPS to the central server, stored there encrypted (AES-256-GCM) only until the receiving host handles it (7 days at most), and then deleted.
-- Only hosts you set up a sharing relationship with in the dashboard receive it.
-- Each sharing relation has its own HMAC key (from the dashboard settings), so an entry HMAC means nothing outside that relation. Local matching uses no hash.
-- `PUBLIC` bans wait in the outbox until this host has at least one sharing relation.
-- The dashboard summary is controlled by `ShowBansInDashboard` and `MaskInDashboard`.
+- The dashboard list is a summary: user IDs and IPs are masked when `mask_in_dashboard` is on, and `LOCAL` bans carry no target or reason.
+- A ban you pick for propagation (user ID or IP, nickname, reason, times) is sent over HTTPS to the central server, stored there encrypted (AES-256-GCM) only until the receiving groups handle it (7 days at most), and then deleted.
+- Only groups you agreed to share with can receive it. A receiving group may require review before it is applied.
 
 ## Install
 
 1. Build (below) or download `SXBR.dll` from Releases.
 2. Copy it to the LabAPI plugins folder (`%AppData%/SCP Secret Laboratory/LabAPI/plugins/<port>/`).
-3. Start the server once to generate the config, then set `server_key` from the dashboard.
+3. Start the server once to generate the config, then set `server_key` to a key issued in the dashboard. The first report links the server to your account.
+4. Put the server in a group in the dashboard. The first server in a group is its main server.
 
-Without a server key the plugin only records bans locally. With a key but no dashboard settings it checks for settings every cycle and does nothing else.
+Without a server key the plugin only tracks bans locally. With a key but no group it checks every cycle and does nothing else.
 
 ## Commands
 
-Run in the Remote Admin console or the server console.
+Run in the Remote Admin console or the server console (game commands such as `/oban` need the `/` prefix there).
 
 | Command | Permission | What it does |
 | --- | --- | --- |
-| `sxbr status` | `sxbr.view` | Server key, dashboard settings, ban and queue counts |
-| `sxbr list [local\|remote] [page]` | `sxbr.view` | Active bans with a short ref, propagation, masked target, expiry and reason |
-| `sxbr propagate <ref> <LOCAL\|PUBLIC>` | `sxbr.manage` | Change how a ban issued on this server may travel. `PUBLIC` sends it to partner hosts in the next report. Back to `LOCAL` stops delivery if it was not sent yet; partners that already received it keep it until the ban is revoked. |
+| `sxbr status` | `sxbr.view` | Server key, group and main-server state, ban counts |
+| `sxbr list [local\|sxbr] [page]` | `sxbr.view` | Active bans with a short ref, scope, masked target, expiry and reason |
+| `sxbr scope <ref> <LOCAL\|PUBLIC>` | `sxbr.manage` | Whether the dashboard may propagate a ban issued on this server. Groups that already received it keep it until a revoke is propagated. |
 
-`sxbr.manage` includes `sxbr.view`. Grant them in LabAPI's `permissions.yml`. Received bans cannot be forwarded.
+`sxbr.manage` includes `sxbr.view`. Grant them in LabAPI's `permissions.yml`. Bans received through SXBR cannot be propagated again.
 
 ## Config
 
@@ -53,9 +54,8 @@ Run in the Remote Admin console or the server console.
 | --- | --- | --- |
 | `api_base_url` | `https://sxbr.abmj.it.kr/api` | Central API |
 | `server_key` | empty | Server API key from the dashboard. Keep it secret. |
-| `default_propagation` | `LOCAL` | Propagation for new bans: `LOCAL` or `PUBLIC` |
-| `show_bans_in_dashboard` | `true` | Send a ban summary to the dashboard |
-| `mask_in_dashboard` | `true` | Mask user IDs and IPs in that summary |
+| `default_scope` | `LOCAL` | Scope for new bans: `LOCAL` or `PUBLIC` |
+| `mask_in_dashboard` | `true` | Mask user IDs and IPs in the dashboard list |
 | `report_interval_seconds` | `60` | Report interval (minimum 30) |
 | `debug` | `false` | Debug logs |
 

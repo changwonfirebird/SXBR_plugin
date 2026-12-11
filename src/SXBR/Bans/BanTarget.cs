@@ -1,24 +1,11 @@
 using System;
-using System.Security.Cryptography;
-using System.Text;
 
 namespace SXBR.Bans
 {
-    /// <summary>
-    /// Entry HMACs let two hosts check for an overlapping ban without exchanging the original.
-    /// Each sharing relation has its own key (from the dashboard settings). Local matching uses plain values, no hash.
-    /// </summary>
-    public static class BanHasher
+    /// <summary>Canonical form and display masking for ban targets. No hashing: duplicates are found by comparing normalized values locally.</summary>
+    public static class BanTarget
     {
-        public static string Hmac(BanTargetType type, string target, byte[] key)
-        {
-            if (key == null || key.Length == 0) throw new ArgumentException("A relation key is required.", nameof(key));
-            var data = Encoding.UTF8.GetBytes(type + "|" + Normalize(type, target));
-            using (var hmac = new HMACSHA256(key))
-                return ToHex(hmac.ComputeHash(data));
-        }
-
-        /// <summary>Canonical form used for local matching and HMAC input. Partners must normalize the same way.</summary>
+        /// <summary>Canonical form used for every comparison. Partners normalize the same way.</summary>
         public static string Normalize(BanTargetType type, string target)
         {
             target = (target ?? "").Trim().ToLowerInvariant();
@@ -44,13 +31,6 @@ namespace SXBR.Bans
             var suffix = at >= 0 ? target.Substring(at) : "";
             var keep = Math.Min(7, id.Length / 2);
             return id.Substring(0, keep) + new string('*', Math.Max(4, id.Length - keep)) + suffix;
-        }
-
-        private static string ToHex(byte[] bytes)
-        {
-            var sb = new StringBuilder(bytes.Length * 2);
-            foreach (var b in bytes) sb.Append(b.ToString("x2"));
-            return sb.ToString();
         }
     }
 }
