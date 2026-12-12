@@ -155,6 +155,9 @@ namespace SXBR.Relay
             var payload = ReadPayload(item.Payload);
             if (payload == null || string.IsNullOrWhiteSpace(payload.Target)) return "REJECTED";
             payload.Target = BanTarget.Normalize(payload.TargetType, payload.Target);
+            if (!BanTarget.IsValid(payload.TargetType, payload.Target)) return "REJECTED";
+            payload.Nickname = BanTarget.CleanText(payload.Nickname, 100);
+            payload.Reason = BanTarget.CleanText(payload.Reason, 1000);
 
             if (item.Kind == "REVOKE")
             {

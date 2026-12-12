@@ -1,4 +1,7 @@
 using System;
+using System.Net;
+using System.Text;
+using System.Text.RegularExpressions;
 
 namespace SXBR.Bans
 {
@@ -13,6 +16,33 @@ namespace SXBR.Bans
             if (type == BanTargetType.IP && target.StartsWith("::ffff:") && target.IndexOf('.') > 0)
                 target = target.Substring(7);
             return target;
+        }
+
+        private static readonly Regex UserIdPattern = new Regex("^[a-z0-9._-]{1,64}@[a-z]{2,16}$", RegexOptions.CultureInvariant);
+
+        /// <summary>True if a normalized target has the shape the game's ban list expects (received bans are checked before they are written).</summary>
+        public static bool IsValid(BanTargetType type, string normalized)
+        {
+            if (string.IsNullOrEmpty(normalized) || normalized.Length > 128) return false;
+            if (type == BanTargetType.IP)
+                return normalized.IndexOf('%') < 0 && IPAddress.TryParse(normalized, out _)
+                    && (normalized.IndexOf(':') >= 0 || normalized.Split('.').Length == 4);
+            return type == BanTargetType.USER_ID && UserIdPattern.IsMatch(normalized);
+        }
+
+        /// <summary>Text from another server, made safe for the game's ban list: no control characters or field separators, length capped.</summary>
+        public static string CleanText(string value, int max)
+        {
+            if (string.IsNullOrEmpty(value)) return value;
+            var sb = new StringBuilder(Math.Min(value.Length, max));
+            foreach (var c in value)
+            {
+                if (sb.Length >= max) break;
+                if (c == ';') sb.Append(':');
+                else if (char.IsControl(c) || c == '\u2028' || c == '\u2029') sb.Append(' ');
+                else sb.Append(c);
+            }
+            return sb.ToString().Trim();
         }
 
         /// <summary>Masks a target for display: keeps the start of a user ID and the first two octets of an IPv4 address.</summary>
