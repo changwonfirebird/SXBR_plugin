@@ -174,6 +174,12 @@ namespace SXBR.Relay
             }
 
             if (item.Kind != "BAN") return "REJECTED";
+            if (payload.Test == true)
+            {
+                // Test ban: the delivery reached this server. Answer without touching the game's ban list.
+                Logger.Info("[SXBR] Test ban received (" + item.Type + " " + item.Id + ", " + BanTarget.Mask(payload.TargetType, payload.Target) + "); not applied.");
+                return "REJECTED";
+            }
             if (payload.ExpiresAt != null && payload.ExpiresAt <= DateTimeOffset.UtcNow) return "REJECTED";
 
             return await MainThread.Run(() =>
