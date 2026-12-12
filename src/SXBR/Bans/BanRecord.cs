@@ -73,6 +73,11 @@ namespace SXBR.Bans
         public DateTimeOffset IssuedAt { get; set; }
         /// <summary>Null = permanent.</summary>
         public DateTimeOffset? ExpiresAt { get; set; }
+        /// <summary>
+        /// True for a test ban made from the dashboard or Discord (sent with a zero duration to check delivery).
+        /// It is answered but never written to the game's ban list. Null (omitted) for real bans.
+        /// </summary>
+        public bool? Test { get; set; }
 
         public static BanPayload From(BanRecord b) => new BanPayload
         {
