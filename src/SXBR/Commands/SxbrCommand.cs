@@ -37,6 +37,13 @@ namespace SXBR.Commands
                 return false;
             }
 
+            if (plugin.Halted != null)
+            {
+                response = "SXBR " + SxbrPlugin.PluginVersion + " is STOPPED: " + plugin.Halted
+                           + " Install the plugin build that matches the central server and restart the server.";
+                return false;
+            }
+
             var args = arguments.ToArray();
             var sub = args.Length == 0 ? "status" : args[0].ToLowerInvariant();
             switch (sub)
@@ -75,7 +82,9 @@ namespace SXBR.Commands
             var store = plugin.Store;
             var sb = new StringBuilder();
             sb.AppendLine("SXBR " + SxbrPlugin.PluginVersion);
-            sb.AppendLine("Server key: " + (string.IsNullOrWhiteSpace(plugin.Config.ServerKey) ? "not set (recording locally only)" : "set"));
+            sb.AppendLine("Server key: " + (string.IsNullOrWhiteSpace(plugin.Config.ServerKey) ? "not set (recording locally only)"
+                : plugin.BanHandlers == null ? "set, waiting for the protocol check (protocol " + SxbrPlugin.Protocol + "); nothing runs until it passes"
+                : "set"));
             sb.AppendLine("Dashboard settings: " + (store.ConfigVersion is int v
                 ? "v" + v + ", group " + store.GroupId + (store.IsMain ? ", main server" : ", not the main server (sends nothing, applies relays)")
                 : "none yet (add this server to a group in the dashboard)"));
