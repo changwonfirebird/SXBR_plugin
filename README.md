@@ -4,7 +4,7 @@ LabAPI plugin for **SXBR (SCP:SL Cross-server Ban Relay)**. Server owners group 
 agree to share with other groups, and pick bans to send to them. This plugin reports the bans, hands over the ones you pick,
 and writes the bans you receive into the game's own ban list.
 
-- Target: SCP:SL 15 dedicated server, LabAPI 1.2.0 (.NET Framework 4.8 / Unity Mono)
+- Target: SCP:SL 15 dedicated server, LabAPI 2.0 (.NET Framework 4.8 / Unity Mono)
 - Dashboard and API: https://sxbr.abmj.it.kr (`/api`)
 - Status: **0.5.0** (plugin protocol 1; needs a central server with the same protocol). The dashboard is not live yet.
 
