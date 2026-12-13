@@ -16,7 +16,7 @@ written to the game's ban list and the game enforces them.
 | Feature | Notes |
 | --- | --- |
 | Ban list | Bans in the game's ban files (`BanIssued` / `BanUpdated` / `BanRevoked`, plus the existing list at startup) are tracked in `Configs/<port>/SXBR-data/sxbr-data.json` with a scope and an origin. |
-| Scope | `LOCAL` bans are never propagated and appear in the dashboard without content. `PUBLIC` bans can be picked in the dashboard and sent to groups you share with. Nothing is sent to other groups automatically. |
+| Scope | `LOCAL` bans are never propagated and appear in the dashboard without content. `PUBLIC` bans can be picked in the dashboard and sent to groups you share with. Nothing is sent to other groups automatically. New bans (and bans imported the first time) get the group's default scope set in the dashboard; changing it there can also change existing bans issued on the group's servers if you choose so (received bans keep theirs). |
 | Report (every 60 s) | One stateless HTTPS call with the server port and stats. Only the group's **main server** also sends the ban list, hands over the originals the dashboard asked for, applies approved bans from other groups, and sends relays. |
 | Receiving from other groups | Always reviewed first: only bans your group approved reach the main server. Already banned (same normalized user ID or IP) → `DUPLICATE`. Otherwise the ban is added to the game's ban list with issuer `SXBR`, matching online players are disconnected (never Northwood staff), and the result is `APPLIED`. |
 | Group relay | Optional, off by default (your group may already share bans its own way). With *local relay* on, the main server sends every ban and unban that happens on it to the group's other servers. With *external relay* on, the central server relays bans the main server accepted from other groups. The other servers apply relays the same way and send nothing themselves. |
@@ -56,7 +56,7 @@ Run in the Remote Admin console or the server console (game commands such as `/o
 | --- | --- | --- |
 | `api_base_url` | `https://sxbr.abmj.it.kr/api` | Central API |
 | `server_key` | empty | Server API key from the dashboard. Keep it secret. |
-| `default_scope` | `LOCAL` | Scope for new bans: `LOCAL` or `PUBLIC` |
+| `default_scope` | `LOCAL` | Scope for new bans until the dashboard settings arrive: `LOCAL` or `PUBLIC`. After that the group's default scope (dashboard → Groups → group settings) is used. |
 | `mask_in_dashboard` | `true` | Mask user IDs and IPs in the dashboard list |
 | `report_interval_seconds` | `60` | Report interval (minimum 30) |
 | `debug` | `false` | Debug logs |

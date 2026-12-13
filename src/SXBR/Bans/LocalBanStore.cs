@@ -38,6 +38,10 @@ namespace SXBR.Bans
             public long? GroupId { get; set; }
             public bool Main { get; set; }
             public bool LocalRelay { get; set; }
+            /// <summary>Default scope from the dashboard. Null until the first settings with it arrive.</summary>
+            public BanScope? DefaultScope { get; set; }
+            /// <summary>Last bulk scope change seen from the dashboard.</summary>
+            public int? ScopeApplySeq { get; set; }
             public List<BanRecord> Bans { get; set; } = new List<BanRecord>();
             public List<RelayItem> Relays { get; set; } = new List<RelayItem>();
         }
@@ -91,7 +95,22 @@ namespace SXBR.Bans
         /// <summary>True when this server is the main server and the group relays its bans to the other servers.</summary>
         public bool RelaysOwnBans { get { lock (_lock) return _data.Main && _data.LocalRelay; } }
 
-        public void SetConfig(int version, long? groupId, bool main, bool localRelay)
+        /// <summary>The dashboard's default scope, or null before it arrived (the plugin config's DefaultScope applies then).</summary>
+        public BanScope? DefaultScope { get { lock (_lock) return _data.DefaultScope; } }
+
+        /// <summary>
+        /// True when settings must be fetched again: the server has a default scope this file has not seen yet
+        /// (settings stored by a plugin version without it).
+        /// </summary>
+        public bool NeedsScopeSettings { get { lock (_lock) return _data.ConfigVersion != null && _data.DefaultScope == null; } }
+
+        /// <summary>
+        /// Stores the dashboard settings. When <paramref name="scopeApplySeq"/> is higher than the last one seen,
+        /// every active ban issued here gets <paramref name="defaultScope"/> (received bans keep theirs).
+        /// The first value seen is only stored, so joining a group never changes existing bans.
+        /// Returns how many bans changed scope.
+        /// </summary>
+        public int SetConfig(int version, long? groupId, bool main, bool localRelay, BanScope? defaultScope, int? scopeApplySeq)
         {
             lock (_lock)
             {
@@ -100,7 +119,23 @@ namespace SXBR.Bans
                 _data.Main = main;
                 _data.LocalRelay = localRelay;
                 if (!main || !localRelay) _data.Relays.Clear(); // only the main server with local relay on sends relays
+                var changed = 0;
+                if (defaultScope != null)
+                {
+                    _data.DefaultScope = defaultScope;
+                    if (scopeApplySeq != null && _data.ScopeApplySeq != null && scopeApplySeq > _data.ScopeApplySeq)
+                    {
+                        var now = DateTimeOffset.UtcNow;
+                        foreach (var b in _data.Bans.Where(b => b.IsActive(now) && b.Source == BanSource.Local && b.Scope != defaultScope))
+                        {
+                            b.Scope = defaultScope.Value;
+                            changed++;
+                        }
+                    }
+                    if (scopeApplySeq != null) _data.ScopeApplySeq = scopeApplySeq;
+                }
                 Save();
+                return changed;
             }
         }
 
