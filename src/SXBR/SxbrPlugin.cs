@@ -19,7 +19,7 @@ namespace SXBR
     /// </summary>
     public sealed class SxbrPlugin : Plugin<SxbrConfig>
     {
-        public const string PluginVersion = "0.3.0";
+        public const string PluginVersion = "0.4.0";
 
         /// <summary>The enabled plugin, for commands. Null while disabled.</summary>
         public static SxbrPlugin Instance { get; private set; }
@@ -33,6 +33,9 @@ namespace SXBR
 
         /// <summary>The local ban store, for commands.</summary>
         internal LocalBanStore Store { get; private set; }
+
+        /// <summary>Scope for new bans: the group's setting from the dashboard, or the config's DefaultScope before it arrived.</summary>
+        internal BanScope EffectiveDefaultScope => Store?.DefaultScope ?? Config.DefaultScope;
 
         private BanEventHandlers _banHandlers;
         private ReportLoop _loop;
@@ -48,8 +51,8 @@ namespace SXBR
             // Bans that existed before the plugin (or while it was off) are picked up from the game's ban files.
             try
             {
-                var added = Store.Import(GameBans.ReadAll(Config.DefaultScope));
-                if (added > 0) Logger.Info("[SXBR] Imported " + added + " ban(s) from the game's ban list as " + Config.DefaultScope + ".");
+                var added = Store.Import(GameBans.ReadAll(EffectiveDefaultScope));
+                if (added > 0) Logger.Info("[SXBR] Imported " + added + " ban(s) from the game's ban list as " + EffectiveDefaultScope + ".");
             }
             catch (Exception ex)
             {

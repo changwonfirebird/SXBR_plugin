@@ -82,7 +82,8 @@ namespace SXBR.Relay
             {
                 PluginVersion = SxbrPlugin.PluginVersion,
                 Port = _port,
-                ConfigVersion = _store.ConfigVersion,
+                // Settings stored by an older plugin lack the default scope: ask for them again.
+                ConfigVersion = _store.NeedsScopeSettings ? null : _store.ConfigVersion,
                 Stats = MainThread.Stats,
             };
 
@@ -120,10 +121,14 @@ namespace SXBR.Relay
             if (response.Config != null)
             {
                 var wasMain = _store.IsMain;
-                _store.SetConfig(response.Config.Version, response.Config.GroupId, response.Config.Main, response.Config.LocalRelay);
+                BanScope? scope = Enum.TryParse(response.Config.DefaultScope, out BanScope parsed) ? parsed : (BanScope?)null;
+                var rescoped = _store.SetConfig(response.Config.Version, response.Config.GroupId, response.Config.Main, response.Config.LocalRelay,
+                    scope, response.Config.ScopeApplySeq);
                 if (response.Config.Main && !wasMain) _lastBanViewSignature = null; // send the full list on the next report
                 Logger.Info("[SXBR] Applied dashboard settings v" + response.Config.Version + ": group " + response.Config.GroupId
-                            + (response.Config.Main ? ", main server" + (response.Config.LocalRelay ? ", local relay on." : ".") : ", not the main server."));
+                            + (response.Config.Main ? ", main server" + (response.Config.LocalRelay ? ", local relay on" : "") : ", not the main server")
+                            + (scope != null ? ", default scope " + scope : "") + ".");
+                if (rescoped > 0) Logger.Info("[SXBR] Changed " + rescoped + " existing ban(s) issued here to " + scope + " as requested in the dashboard.");
             }
 
             // Answered on the next report; the server repeats a request until it gets an answer.

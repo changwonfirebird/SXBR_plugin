@@ -11,7 +11,7 @@ namespace SXBR
         [Description("Server API key issued in the SXBR dashboard. Keep this secret. The first report with a key links this server to the key's account. Empty = plugin stays idle.")]
         public string ServerKey { get; set; } = "";
 
-        [Description("Scope for new bans issued on this server: LOCAL (never propagated) or PUBLIC (the dashboard may propagate it). Change one ban with: sxbr scope <ref> LOCAL|PUBLIC")]
+        [Description("Scope for new bans until the dashboard settings arrive: LOCAL (never propagated) or PUBLIC (the dashboard may propagate it). After that the group's default scope in the dashboard is used. Change one ban with: sxbr scope <ref> LOCAL|PUBLIC")]
         public BanScope DefaultScope { get; set; } = BanScope.LOCAL;
 
         [Description("Mask user IDs and IP addresses in the dashboard ban list (e.g. 7656119****@steam, 203.0.*.*).")]
