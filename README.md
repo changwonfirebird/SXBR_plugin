@@ -6,7 +6,7 @@ and writes the bans you receive into the game's own ban list.
 
 - Target: SCP:SL 15 dedicated server, LabAPI 2.0 (.NET Framework 4.8 / Unity Mono)
 - Dashboard and API: https://sxbr.abmj.it.kr (`/api`)
-- Status: **0.5.0** (plugin protocol 1; needs a central server with the same protocol). The dashboard is not live yet.
+- Status: **0.6.0** (plugin protocol 1; needs a central server with the same protocol). The dashboard is not live yet.
 
 ## How it works
 
@@ -18,7 +18,7 @@ written to the game's ban list and the game enforces them.
 | Ban list | Bans in the game's ban files (`BanIssued` / `BanUpdated` / `BanRevoked`, plus the existing list at startup) are tracked in `Configs/<port>/SXBR-data/sxbr-data.json` with a scope and an origin. |
 | Scope | `LOCAL` bans are never propagated and appear in the dashboard without content. `PUBLIC` bans can be picked in the dashboard and sent to groups you share with. Nothing is sent to other groups automatically. New bans (and bans imported the first time) get the group's default scope set in the dashboard; changing it there can also change existing bans issued on the group's servers if you choose so (received bans keep theirs). |
 | Report (every 60 s) | One stateless HTTPS call with the server port and stats. Only the group's **main server** also sends the ban list, hands over the originals the dashboard asked for, applies approved bans from other groups, and sends relays. |
-| Receiving from other groups | Always reviewed first: only bans your group approved reach the main server. Already banned (same normalized user ID or IP) → `DUPLICATE`. Otherwise the ban is added to the game's ban list with issuer `SXBR`, matching online players are disconnected (never Northwood staff), and the result is `APPLIED`. |
+| Receiving from other groups | Always reviewed first: only bans your group approved reach the main server. Already banned (same normalized user ID or IP) → `DUPLICATE`. Otherwise the ban is added to the game's ban list with issuer `SXBR`, matching online players are disconnected (never Northwood staff), and the result is `APPLIED`. Bans your group issued from the dashboard or Discord (`/sxbr ban`) arrive the same way without review and are listed as *issued*, separate from bans received from other groups. A *test* ban only confirms delivery: it is logged and answered without touching the game's ban list. Single IPv4/IPv6 addresses only; the game matches IP bans by exact address. Results of one report are sent back in one call. |
 | Group relay | Optional, off by default (your group may already share bans its own way). With *local relay* on, the main server sends every ban and unban that happens on it to the group's other servers. With *external relay* on, the central server relays bans the main server accepted from other groups. The other servers apply relays the same way and send nothing themselves. |
 | Collection guard | While the plugin writes a received ban, the resulting game event is not taken as a ban of this server; the ban is stored with its origin (delivery or relay id) so it is not sent again as your own. |
 | Revokes | A received revoke lifts only a ban the plugin applied. Bans issued on your server are never lifted by someone else. |

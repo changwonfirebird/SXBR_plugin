@@ -51,7 +51,7 @@ namespace SXBR.Relay
         /// <summary>Null = permanent.</summary>
         public DateTimeOffset? ExpiresAt { get; set; }
         public string Scope { get; set; }
-        /// <summary>LOCAL (issued here) or SXBR (received from another group).</summary>
+        /// <summary>LOCAL (issued in the game), ISSUED (this group's ban from the dashboard or Discord) or SXBR (received from another group).</summary>
         public string Origin { get; set; }
     }
 
@@ -60,6 +60,30 @@ namespace SXBR.Relay
         public string BanRef { get; set; }
         /// <summary>BanPayload JSON.</summary>
         public string Payload { get; set; }
+    }
+
+    /// <summary>Results of the incoming items of one report, sent in one call.</summary>
+    public sealed class ResultsRequest
+    {
+        public List<ResultItem> Results { get; set; }
+    }
+
+    public sealed class ResultItem
+    {
+        /// <summary>DELIVERY or RELAY.</summary>
+        public string Type { get; set; }
+        public long Id { get; set; }
+        /// <summary>APPLIED, DUPLICATE or REJECTED.</summary>
+        public string Result { get; set; }
+        /// <summary>Response only: the stored state, or null when the item was not accepted.</summary>
+        public string State { get; set; }
+        /// <summary>Response only: error code for an item that was not accepted (it is offered again).</summary>
+        public string Error { get; set; }
+    }
+
+    public sealed class ResultsResponse
+    {
+        public List<ResultItem> Results { get; set; }
     }
 
     public sealed class ReportResponse
@@ -93,6 +117,8 @@ namespace SXBR.Relay
         public string Kind { get; set; }
         /// <summary>BanPayload JSON.</summary>
         public string Payload { get; set; }
+        /// <summary>DELIVERY only: ISSUED (this group's own ban from the dashboard or Discord) or SXBR (another group's ban). Null on older central servers.</summary>
+        public string Origin { get; set; }
     }
 
     public sealed class DeliveryResultRequest

@@ -63,13 +63,13 @@ namespace SXBR.Handlers
                 Reason = payload.Reason,
                 IssuedAt = payload.IssuedAt,
                 ExpiresAt = payload.ExpiresAt,
-                // External bans may be propagated again from the dashboard (not preselected there); relayed ones stay put.
-                Scope = source == BanSource.Delivery ? BanScope.PUBLIC : BanScope.LOCAL,
+                // Issued and external bans may be propagated from the dashboard (external ones are not preselected there); relayed ones stay put.
+                Scope = source == BanSource.Relay ? BanScope.LOCAL : BanScope.PUBLIC,
                 OriginId = originId,
             }, fromSxbr: true);
 
             // A delivery applied on the main server is a ban that happened there, so local relay forwards it too.
-            if (source == BanSource.Delivery) Relay("BAN", record);
+            if (source != BanSource.Relay) Relay("BAN", record);
             return record;
         }
 

@@ -25,6 +25,8 @@ namespace SXBR.Bans
         Delivery,
         /// <summary>Relayed from this group's main server and written to the game's ban list by the plugin.</summary>
         Relay,
+        /// <summary>Issued for this group from the dashboard or the Discord /sxbr ban command, and written to the game's ban list by the plugin.</summary>
+        Issued,
     }
 
     /// <summary>Metadata the plugin keeps for one ban. The game's own ban list stays the source of truth for enforcement.</summary>
@@ -45,7 +47,7 @@ namespace SXBR.Bans
         public long? OriginId { get; set; }
         public bool Revoked { get; set; }
 
-        /// <summary>True for bans the plugin applied (delivery or relay); only these are lifted by a received revoke.</summary>
+        /// <summary>True for bans the plugin applied (delivery, issued or relay); only these are lifted by a received revoke.</summary>
         public bool IsReceived => Source != BanSource.Local;
 
         public bool IsActive(DateTimeOffset now) => !Revoked && (ExpiresAt == null || ExpiresAt > now);
