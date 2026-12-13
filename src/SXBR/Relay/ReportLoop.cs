@@ -25,6 +25,8 @@ namespace SXBR.Relay
         private List<string> _exportRequests = new List<string>();
         private string _lastBanViewSignature;
         private bool _warnedUnconfigured;
+        private bool _batchResults = true;
+        private readonly HashSet<string> _testItems = new HashSet<string>();
 
         public ReportLoop(SxbrPlugin plugin, LocalBanStore store, RelayClient client, int port)
         {
@@ -151,15 +153,71 @@ namespace SXBR.Relay
             // Answered on the next report; the server repeats a request until it gets an answer.
             _exportRequests = (response.ExportRequests ?? new List<string>()).Distinct().ToList();
 
+            var results = new List<ResultItem>();
+            _testItems.Clear();
             foreach (var item in response.Incoming ?? new List<IncomingItem>())
             {
                 ct.ThrowIfCancellationRequested();
-                var label = item.Type + " " + item.Id + " (" + item.Kind + ")";
                 try
                 {
                     var result = await HandleIncomingAsync(item).ConfigureAwait(false);
-                    await _client.PostResultAsync(item.Type, item.Id, result, ct).ConfigureAwait(false);
-                    _plugin.Debug(label + ": " + result + ".");
+                    results.Add(new ResultItem { Type = item.Type, Id = item.Id, Result = result });
+                }
+                catch (Exception ex) when (!(ex is OperationCanceledException) && !(ex is ProtocolMismatchException))
+                {
+                    Logger.Warn("[SXBR] " + Label(item) + " failed, will be offered again: " + ex.Message);
+                }
+            }
+            if (results.Count > 0) await SendResultsAsync(response.Incoming, results, ct).ConfigureAwait(false);
+        }
+
+        private static string Label(IncomingItem item) => item.Type + " " + item.Id + " (" + item.Kind + ")";
+
+        /// <summary>
+        /// Sends every result of this report in one call. Posting each result separately right after the report made bursts
+        /// that a rate limit in front of the central server (Cloudflare 429, error 1015) rejected. Central servers without the
+        /// batch call (404/405) get the old one call per result. Results that do not arrive are offered again next cycle,
+        /// and applying the same item twice is safe (the plugin finds the ban it already applied).
+        /// </summary>
+        private async Task SendResultsAsync(List<IncomingItem> items, List<ResultItem> results, CancellationToken ct)
+        {
+            var byKey = new Dictionary<string, string>();
+            foreach (var i in items) byKey[i.Type + ":" + i.Id] = Label(i);
+            if (_batchResults)
+            {
+                try
+                {
+                    var res = await _client.PostResultsAsync(results, ct).ConfigureAwait(false);
+                    var answers = new Dictionary<string, ResultItem>();
+                    foreach (var a in res?.Results ?? new List<ResultItem>()) answers[a.Type + ":" + a.Id] = a;
+                    foreach (var r in results)
+                    {
+                        var label = byKey.TryGetValue(r.Type + ":" + r.Id, out var l) ? l : r.Type + " " + r.Id;
+                        if (answers.TryGetValue(r.Type + ":" + r.Id, out var a) && a.Error != null)
+                            Logger.Warn("[SXBR] " + label + " result " + r.Result + " was not accepted (" + a.Error + "); it will be offered again.");
+                        else
+                            _plugin.Debug(label + ": " + DescribeResult(r) + ".");
+                    }
+                    return;
+                }
+                catch (RelayException ex) when (ex.Status == 404 || ex.Status == 405)
+                {
+                    _batchResults = false; // older central server
+                }
+                catch (Exception ex) when (!(ex is OperationCanceledException) && !(ex is ProtocolMismatchException))
+                {
+                    Logger.Warn("[SXBR] Sending " + results.Count + " result(s) failed, the items will be offered again: " + ex.Message);
+                    return;
+                }
+            }
+
+            foreach (var r in results)
+            {
+                var label = byKey.TryGetValue(r.Type + ":" + r.Id, out var l) ? l : r.Type + " " + r.Id;
+                try
+                {
+                    await _client.PostResultAsync(r.Type, r.Id, r.Result, ct).ConfigureAwait(false);
+                    _plugin.Debug(label + ": " + DescribeResult(r) + ".");
                 }
                 catch (Exception ex) when (!(ex is OperationCanceledException) && !(ex is ProtocolMismatchException))
                 {
@@ -168,10 +226,14 @@ namespace SXBR.Relay
             }
         }
 
+        private string DescribeResult(ResultItem r)
+            => _testItems.Remove(r.Type + ":" + r.Id) ? "test received (answered " + r.Result + ", not applied by design)" : r.Result;
+
         private async Task<string> HandleIncomingAsync(IncomingItem item)
         {
             BanSource source;
-            if (item.Type == "DELIVERY") source = BanSource.Delivery;
+            // Older central servers send no origin: treat the delivery as external, as before.
+            if (item.Type == "DELIVERY") source = item.Origin == "ISSUED" ? BanSource.Issued : BanSource.Delivery;
             else if (item.Type == "RELAY") source = BanSource.Relay;
             else return "REJECTED";
 
@@ -200,7 +262,10 @@ namespace SXBR.Relay
             if (payload.Test == true)
             {
                 // Test ban: the delivery reached this server. Answer without touching the game's ban list.
-                Logger.Info("[SXBR] Test ban received (" + item.Type + " " + item.Id + ", " + BanTarget.Mask(payload.TargetType, payload.Target) + "); not applied.");
+                // REJECTED is the agreed answer for a test (the dashboard shows it as "received"); it is not an error.
+                Logger.Info("[SXBR] Test ban received (" + item.Type + " " + item.Id + ", " + item.Kind + " " + payload.TargetType + " "
+                            + BanTarget.Mask(payload.TargetType, payload.Target) + "): delivery works; not added to the game's ban list (test).");
+                _testItems.Add(item.Type + ":" + item.Id);
                 return "REJECTED";
             }
             if (payload.ExpiresAt != null && payload.ExpiresAt <= DateTimeOffset.UtcNow) return "REJECTED";
@@ -252,10 +317,10 @@ namespace SXBR.Relay
                     IssuedAt = b.IssuedAt,
                     ExpiresAt = b.ExpiresAt,
                     Scope = b.Scope.ToString(),
-                    Origin = b.Source == BanSource.Delivery ? "SXBR" : "LOCAL",
+                    Origin = b.Source == BanSource.Delivery ? "SXBR" : b.Source == BanSource.Issued ? "ISSUED" : "LOCAL",
                 });
             }
-            signature = string.Join(";", view.Select(v => v.BanRef + "|" + v.Scope + "|" + v.TargetDisplay + "|" + v.Reason + "|" + v.ExpiresAt?.ToUnixTimeSeconds()));
+            signature = string.Join(";", view.Select(v => v.BanRef + "|" + v.Scope + "|" + v.Origin + "|" + v.TargetDisplay + "|" + v.Reason + "|" + v.ExpiresAt?.ToUnixTimeSeconds()));
             return view;
         }
 

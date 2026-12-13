@@ -93,6 +93,7 @@ namespace SXBR.Commands
             sb.Append("Active bans: "
                       + bans.Count(b => b.Source == BanSource.Local && b.Scope == BanScope.LOCAL) + " LOCAL, "
                       + bans.Count(b => b.Source == BanSource.Local && b.Scope == BanScope.PUBLIC) + " PUBLIC, "
+                      + bans.Count(b => b.Source == BanSource.Issued) + " issued from the dashboard/Discord, "
                       + bans.Count(b => b.Source == BanSource.Delivery) + " from other groups, "
                       + bans.Count(b => b.Source == BanSource.Relay) + " relayed from the main server");
             if (store.RelaysOwnBans) sb.Append("\nLocal relay: on, " + store.RelayCount + " event(s) waiting to send");
@@ -128,7 +129,7 @@ namespace SXBR.Commands
                 sb.AppendLine(string.Join("  ",
                     b.BanRef.Substring(0, 8),
                     b.Scope.ToString(),
-                    b.Source == BanSource.Local ? "here" : b.Source == BanSource.Delivery ? "other group" : "relay",
+                    b.Source == BanSource.Local ? "here" : b.Source == BanSource.Issued ? "issued" : b.Source == BanSource.Delivery ? "other group" : "relay",
                     BanTarget.Mask(b.TargetType, b.Target),
                     string.IsNullOrEmpty(b.Nickname) ? "-" : b.Nickname,
                     "until " + FormatExpiry(b.ExpiresAt),

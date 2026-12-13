@@ -15,6 +15,13 @@ namespace SXBR.Bans
             // IPv4-mapped IPv6 (e.g. ::ffff:203.0.113.5) is the same address as the plain IPv4 form.
             if (type == BanTargetType.IP && target.StartsWith("::ffff:") && target.IndexOf('.') > 0)
                 target = target.Substring(7);
+            // The game matches IP bans by exact string against the connecting address as .NET prints it
+            // (BanHandler.QueryBan(..., RemoteEndPoint.Address.ToString())). IPv4 arrives as plain "1.2.3.4" (the game's
+            // IPv6 socket is not dual-mode), so an IPv4 target is kept as is. IPv6 has several spellings
+            // ("2001:0db8::0001" = "2001:db8::1"): use .NET's own form so the game's comparison finds it.
+            if (type == BanTargetType.IP && target.IndexOf(':') >= 0 && target.IndexOf('%') < 0
+                && IPAddress.TryParse(target, out var v6) && v6.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6)
+                target = v6.ToString().ToLowerInvariant();
             return target;
         }
 

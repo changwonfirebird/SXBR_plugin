@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Net;
 using System.Net.Http;
 using System.Text;
@@ -39,6 +40,10 @@ namespace SXBR.Relay
         /// <summary>Result of an incoming item: deliveries/{id}/result for DELIVERY, relays/{id}/result for RELAY.</summary>
         public Task PostResultAsync(string type, long id, string result, CancellationToken ct)
             => SendAsync<object>(HttpMethod.Post, "v1/plugin/" + (type == "RELAY" ? "relays/" : "deliveries/") + id + "/result", new DeliveryResultRequest { Result = result }, ct);
+
+        /// <summary>All results of one report in one call (avoids bursts that trip rate limits in front of the central server).</summary>
+        public Task<ResultsResponse> PostResultsAsync(List<ResultItem> results, CancellationToken ct)
+            => SendAsync<ResultsResponse>(HttpMethod.Post, "v1/plugin/results", new ResultsRequest { Results = results }, ct);
 
         private async Task<T> SendAsync<T>(HttpMethod method, string path, object body, CancellationToken ct) where T : class
         {
