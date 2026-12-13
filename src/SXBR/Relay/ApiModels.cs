@@ -5,6 +5,11 @@ namespace SXBR.Relay
 {
     // Mirrors /api/v1/plugin on the central server. Property names are serialized in camelCase, enums as their names.
 
+    public sealed class ProtocolResponse
+    {
+        public int ProtocolVersion { get; set; }
+    }
+
     public sealed class ReportRequest
     {
         public string PluginVersion { get; set; }
