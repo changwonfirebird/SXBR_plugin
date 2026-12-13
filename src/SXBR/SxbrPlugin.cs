@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.IO;
 using LabApi.Events.Handlers;
 using LabApi.Features.Console;
@@ -28,7 +28,7 @@ namespace SXBR
         public override string Description => "Relays bans between SCP:SL server groups that agreed to share them.";
         public override string Author => "changwonfirebird";
         public override Version Version => new Version(PluginVersion);
-        public override Version RequiredApiVersion => new Version(1, 2, 0);
+        public override Version RequiredApiVersion => new Version(2, 0, 0);
         public override LoadPriority Priority => LoadPriority.Medium;
 
         /// <summary>The local ban store, for commands.</summary>
