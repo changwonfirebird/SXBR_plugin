@@ -6,19 +6,19 @@ using System.Threading;
 using System.Threading.Tasks;
 using LabApi.Features.Console;
 using SXBR.Bans;
-using SXBR.Handlers;
 
 namespace SXBR.Relay
 {
     /// <summary>
-    /// Every ReportIntervalSeconds: send the port and stats (and, on the group's main server, the ban list, requested originals
+    /// First confirms that the central server uses the same protocol version, and only then starts local work (<see cref="SxbrPlugin.Activate"/>).
+    /// Then every ReportIntervalSeconds: send the port and stats (and, on the group's main server, the ban list, requested originals
     /// and relays); apply settings and incoming items (approved deliveries on the main server, relays on the others). Network work runs on a background task; game work is handed to the main thread.
+    /// A protocol mismatch on any response stops the plugin for good (<see cref="SxbrPlugin.Halt"/>).
     /// </summary>
     public sealed class ReportLoop : IDisposable
     {
         private readonly SxbrPlugin _plugin;
         private readonly LocalBanStore _store;
-        private readonly BanEventHandlers _bans;
         private readonly RelayClient _client;
         private readonly int _port;
         private readonly CancellationTokenSource _cts = new CancellationTokenSource();
@@ -26,16 +26,18 @@ namespace SXBR.Relay
         private string _lastBanViewSignature;
         private bool _warnedUnconfigured;
 
-        public ReportLoop(SxbrPlugin plugin, LocalBanStore store, BanEventHandlers bans, RelayClient client, int port)
+        public ReportLoop(SxbrPlugin plugin, LocalBanStore store, RelayClient client, int port)
         {
             _plugin = plugin;
             _store = store;
-            _bans = bans;
             _client = client;
             _port = port;
         }
 
         public void Start() => Task.Run(() => RunAsync(_cts.Token));
+
+        /// <summary>Stops the loop after the current call; nothing more is sent or applied.</summary>
+        public void Stop() => _cts.Cancel();
 
         public void Dispose()
         {
@@ -49,14 +51,28 @@ namespace SXBR.Relay
             // Give the main thread a moment to take the first stats sample.
             try { await Task.Delay(TimeSpan.FromSeconds(6), ct).ConfigureAwait(false); }
             catch (OperationCanceledException) { return; }
+            var started = false;
             while (!ct.IsCancellationRequested)
             {
                 try
                 {
+                    if (!started)
+                    {
+                        await _client.ProtocolAsync(ct).ConfigureAwait(false); // throws on a mismatch
+                        await MainThread.Run(() => { _plugin.Activate(); return true; }).ConfigureAwait(false);
+                        started = true;
+                        Logger.Info("[SXBR] Protocol " + SxbrPlugin.Protocol + " confirmed. Started; reporting to " + _plugin.Config.ApiBaseUrl
+                                    + " every " + interval.TotalSeconds + "s.");
+                    }
                     await TickAsync(ct).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException) when (ct.IsCancellationRequested)
                 {
+                    return;
+                }
+                catch (ProtocolMismatchException ex)
+                {
+                    _plugin.Halt(ex.Message);
                     return;
                 }
                 catch (RelayException ex) when (ex.Status == 401)
@@ -65,7 +81,8 @@ namespace SXBR.Relay
                 }
                 catch (Exception ex)
                 {
-                    Logger.Warn("[SXBR] Report failed, retrying next cycle: " + ex.Message);
+                    Logger.Warn("[SXBR] " + (started ? "Report failed" : "Could not reach the central server to check the protocol version (SXBR stays idle)")
+                                + ", retrying next cycle: " + ex.Message);
                 }
 
                 try { await Task.Delay(interval, ct).ConfigureAwait(false); }
@@ -136,6 +153,7 @@ namespace SXBR.Relay
 
             foreach (var item in response.Incoming ?? new List<IncomingItem>())
             {
+                ct.ThrowIfCancellationRequested();
                 var label = item.Type + " " + item.Id + " (" + item.Kind + ")";
                 try
                 {
@@ -143,7 +161,7 @@ namespace SXBR.Relay
                     await _client.PostResultAsync(item.Type, item.Id, result, ct).ConfigureAwait(false);
                     _plugin.Debug(label + ": " + result + ".");
                 }
-                catch (Exception ex) when (!(ex is OperationCanceledException))
+                catch (Exception ex) when (!(ex is OperationCanceledException) && !(ex is ProtocolMismatchException))
                 {
                     Logger.Warn("[SXBR] " + label + " failed, will be offered again: " + ex.Message);
                 }
@@ -189,10 +207,12 @@ namespace SXBR.Relay
 
             return await MainThread.Run(() =>
             {
+                var handlers = _plugin.BanHandlers;
+                if (handlers == null) throw new InvalidOperationException("SXBR is stopped.");
                 if (_store.HasOrigin(source, item.Id)) return "APPLIED"; // the result was lost last time
                 // Already banned (by this server, the group's own sharing, or an earlier relay): do not register twice.
                 if (GameBans.IsBanned(payload.TargetType, payload.Target)) return "DUPLICATE";
-                if (_bans.ApplyReceived(payload, source, item.Id) == null) return "REJECTED";
+                if (handlers.ApplyReceived(payload, source, item.Id) == null) return "REJECTED";
                 var kicked = GameBans.KickMatching(payload.TargetType, payload.Target, string.IsNullOrEmpty(payload.Reason) ? "Banned (SXBR)" : payload.Reason);
                 if (kicked > 0) _plugin.Debug("Disconnected " + kicked + " online player(s) for " + item.Type + " " + item.Id + ".");
                 return "APPLIED";

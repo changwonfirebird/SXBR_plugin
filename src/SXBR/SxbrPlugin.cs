@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Threading;
 using LabApi.Events.Handlers;
 using LabApi.Features.Console;
 using LabApi.Features.Wrappers;
@@ -19,7 +20,18 @@ namespace SXBR
     /// </summary>
     public sealed class SxbrPlugin : Plugin<SxbrConfig>
     {
-        public const string PluginVersion = "0.4.0";
+        public const string PluginVersion = "0.5.0";
+
+        /// <summary>
+        /// Plugin API protocol version. Must equal the central server's X-SXBR-Protocol value exactly, or the plugin stops.
+        /// Raised only when the plugin API changes incompatibly (not on every release).
+        /// </summary>
+        public const int Protocol = 1;
+
+        /// <summary>Why the plugin stopped (protocol mismatch), or null while it runs.</summary>
+        internal string Halted => Volatile.Read(ref _halted);
+
+        private string _halted;
 
         /// <summary>The enabled plugin, for commands. Null while disabled.</summary>
         public static SxbrPlugin Instance { get; private set; }
@@ -37,16 +49,57 @@ namespace SXBR
         /// <summary>Scope for new bans: the group's setting from the dashboard, or the config's DefaultScope before it arrived.</summary>
         internal BanScope EffectiveDefaultScope => Store?.DefaultScope ?? Config.DefaultScope;
 
-        private BanEventHandlers _banHandlers;
+        private volatile BanEventHandlers _banHandlers;
         private ReportLoop _loop;
+        private int _port;
         private UnityEngine.GameObject _mainThread;
 
         public override void Enable()
         {
-            var port = Server.Port;
-            Store = new LocalBanStore(Path.Combine(PathManager.Configs.FullName, port.ToString(), "SXBR-data"));
+            _port = Server.Port;
+            Volatile.Write(ref _halted, null);
+            Store = new LocalBanStore(Path.Combine(PathManager.Configs.FullName, _port.ToString(), "SXBR-data"));
             Store.Load();
             if (Store.LoadError != null) Logger.Warn("[SXBR] " + Store.LoadError);
+
+            Instance = this;
+            _mainThread = MainThread.Create();
+
+            if (string.IsNullOrWhiteSpace(Config.ServerKey))
+            {
+                Activate();
+                Logger.Warn("[SXBR] ServerKey is empty. Bans are recorded locally, but nothing is sent or received until you add a key from the dashboard.");
+                return;
+            }
+
+            // Nothing runs (no import, no ban collection, no report) until the central server confirms the same protocol version.
+            _loop = new ReportLoop(this, Store, new RelayClient(Config.ApiBaseUrl, Config.ServerKey), _port);
+            _loop.Start();
+            Logger.Info("[SXBR] Checking the protocol version with " + Config.ApiBaseUrl + " (plugin protocol " + Protocol + ") before starting.");
+        }
+
+        public override void Disable()
+        {
+            Deactivate();
+
+            _loop?.Dispose();
+            _loop = null;
+
+            if (_mainThread != null) UnityEngine.Object.Destroy(_mainThread);
+            _mainThread = null;
+            Instance = null;
+        }
+
+        /// <summary>Ban handlers for the report loop. Null until <see cref="Activate"/> ran.</summary>
+        internal BanEventHandlers BanHandlers => _banHandlers;
+
+        /// <summary>
+        /// Starts local work: picks up the game's existing bans and starts collecting ban events. Main thread.
+        /// With a server key this runs only after the protocol check passed.
+        /// </summary>
+        internal void Activate()
+        {
+            if (_banHandlers != null || Halted != null) return;
 
             // Bans that existed before the plugin (or while it was off) are picked up from the game's ban files.
             try
@@ -59,40 +112,32 @@ namespace SXBR
                 Logger.Warn("[SXBR] Could not read the game's ban list: " + ex.Message);
             }
 
-            Instance = this;
-            _mainThread = MainThread.Create();
-
             _banHandlers = new BanEventHandlers(this, Store);
             ServerEvents.BanIssued.Add(_banHandlers.OnBanIssued, LoadPriority.Medium);
             ServerEvents.BanUpdated.Add(_banHandlers.OnBanUpdated, LoadPriority.Medium);
             ServerEvents.BanRevoked.Add(_banHandlers.OnBanRevoked, LoadPriority.Medium);
-
-            if (string.IsNullOrWhiteSpace(Config.ServerKey))
-            {
-                Logger.Warn("[SXBR] ServerKey is empty. Bans are recorded locally, but nothing is sent or received until you add a key from the dashboard.");
-                return;
-            }
-
-            _loop = new ReportLoop(this, Store, _banHandlers, new RelayClient(Config.ApiBaseUrl, Config.ServerKey), port);
-            _loop.Start();
-            Logger.Info("[SXBR] Started. Reporting to " + Config.ApiBaseUrl + " every " + Math.Max(30, Config.ReportIntervalSeconds) + "s.");
         }
 
-        public override void Disable()
+        /// <summary>
+        /// Stops everything because the central server speaks another protocol version: no report, no receiving, no applying,
+        /// no ban collection. Stays stopped until the plugin is replaced and the server restarted. Any thread.
+        /// </summary>
+        internal void Halt(string reason)
         {
-            if (_banHandlers != null)
-            {
-                ServerEvents.BanIssued.Remove(_banHandlers.OnBanIssued);
-                ServerEvents.BanUpdated.Remove(_banHandlers.OnBanUpdated);
-                ServerEvents.BanRevoked.Remove(_banHandlers.OnBanRevoked);
-            }
+            if (Interlocked.CompareExchange(ref _halted, reason, null) != null) return;
+            Logger.Error("[SXBR] STOPPED: " + reason + " SXBR does nothing until you install a plugin build that matches the central server"
+                         + " and restart the server. Check the SXBR releases for the matching version.");
+            _loop?.Stop();
+            MainThread.Run(() => { Deactivate(); return true; });
+        }
 
-            _loop?.Dispose();
-            _loop = null;
-
-            if (_mainThread != null) UnityEngine.Object.Destroy(_mainThread);
-            _mainThread = null;
-            Instance = null;
+        private void Deactivate()
+        {
+            if (_banHandlers == null) return;
+            ServerEvents.BanIssued.Remove(_banHandlers.OnBanIssued);
+            ServerEvents.BanUpdated.Remove(_banHandlers.OnBanUpdated);
+            ServerEvents.BanRevoked.Remove(_banHandlers.OnBanRevoked);
+            _banHandlers = null;
         }
 
         internal void Debug(string message)
