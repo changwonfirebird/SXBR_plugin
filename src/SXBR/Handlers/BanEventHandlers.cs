@@ -77,7 +77,7 @@ namespace SXBR.Handlers
         {
             if (!GameBans.TryMap(banType, out var type) || details == null || string.IsNullOrEmpty(details.Id)) return;
             if (_applying.Contains(Key(type, details.Id))) return; // ApplyReceived records it with its origin
-            var record = _store.Upsert(GameBans.ToRecord(type, details, _plugin.Config.DefaultScope, BanSource.Local), fromSxbr: false);
+            var record = _store.Upsert(GameBans.ToRecord(type, details, _plugin.EffectiveDefaultScope, BanSource.Local), fromSxbr: false);
             _plugin.Debug("Recorded " + record.Scope + " ban " + record.BanRef + ".");
             Relay("BAN", record);
         }

@@ -79,7 +79,8 @@ namespace SXBR.Commands
             sb.AppendLine("Dashboard settings: " + (store.ConfigVersion is int v
                 ? "v" + v + ", group " + store.GroupId + (store.IsMain ? ", main server" : ", not the main server (sends nothing, applies relays)")
                 : "none yet (add this server to a group in the dashboard)"));
-            sb.AppendLine("Default scope for new bans: " + plugin.Config.DefaultScope);
+            sb.AppendLine("Default scope for new bans: " + plugin.EffectiveDefaultScope
+                          + (store.DefaultScope != null ? " (group setting in the dashboard)" : " (plugin config, until the dashboard settings arrive)"));
             sb.Append("Active bans: "
                       + bans.Count(b => b.Source == BanSource.Local && b.Scope == BanScope.LOCAL) + " LOCAL, "
                       + bans.Count(b => b.Source == BanSource.Local && b.Scope == BanScope.PUBLIC) + " PUBLIC, "

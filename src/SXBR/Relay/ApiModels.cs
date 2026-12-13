@@ -73,6 +73,10 @@ namespace SXBR.Relay
         public long? GroupId { get; set; }
         public bool Main { get; set; }
         public bool LocalRelay { get; set; }
+        /// <summary>Group's scope for new bans and first-time imports (LOCAL or PUBLIC). Null from older servers.</summary>
+        public string DefaultScope { get; set; }
+        /// <summary>Raised when the dashboard asks to apply DefaultScope to existing bans issued here. Null from older servers.</summary>
+        public int? ScopeApplySeq { get; set; }
     }
 
     public sealed class IncomingItem
