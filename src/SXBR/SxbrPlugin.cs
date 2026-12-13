@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.IO;
 using LabApi.Events.Handlers;
 using LabApi.Features.Console;
@@ -19,7 +19,7 @@ namespace SXBR
     /// </summary>
     public sealed class SxbrPlugin : Plugin<SxbrConfig>
     {
-        public const string PluginVersion = "0.4.0";
+        public const string PluginVersion = "0.4.1";
 
         /// <summary>The enabled plugin, for commands. Null while disabled.</summary>
         public static SxbrPlugin Instance { get; private set; }
