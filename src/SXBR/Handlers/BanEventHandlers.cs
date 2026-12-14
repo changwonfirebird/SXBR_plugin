@@ -49,7 +49,7 @@ namespace SXBR.Handlers
             _applying.Add(key);
             try
             {
-                if (!GameBans.Issue(payload)) return null;
+                if (!GameBans.Issue(payload, GameReason(payload, source))) return null;
             }
             finally
             {
@@ -74,6 +74,22 @@ namespace SXBR.Handlers
             if (source != BanSource.Relay) Relay("BAN", record);
             return record;
         }
+
+        /// <summary>
+        /// The reason written to the game's ban list. A ban received through the relay or as an external share gets the
+        /// configured prefix before its reason ("prefix reason"); other bans keep their reason. The stored record keeps the
+        /// original reason, so exports and the dashboard never see the prefix.
+        /// </summary>
+        internal string GameReason(BanPayload payload, BanSource source)
+        {
+            var reason = string.IsNullOrEmpty(payload.Reason) ? "Banned (SXBR)" : payload.Reason;
+            var prefix = _store.ReceivedPrefix(source)?.Trim();
+            if (string.IsNullOrEmpty(prefix)) return reason;
+            var text = prefix + " " + reason;
+            return text.Length > MaxReasonLength ? text.Substring(0, MaxReasonLength) : text;
+        }
+
+        private const int MaxReasonLength = 1000;
 
         /// <summary>
         /// Changes the expiry of a ban this server holds (dashboard "change duration", or a received EXPIRY). The game update
