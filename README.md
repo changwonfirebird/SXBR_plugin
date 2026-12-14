@@ -6,7 +6,7 @@ and writes the bans you receive into the game's own ban list.
 
 - Target: SCP:SL 15 dedicated server, LabAPI 2.0 (.NET Framework 4.8 / Unity Mono)
 - Dashboard and API: https://sxbr.abmj.it.kr (`/api`)
-- Status: **0.6.0** (plugin protocol 1; needs a central server with the same protocol). The dashboard is not live yet.
+- Status: **0.7.0** (plugin protocol 2; needs a central server with the same protocol). The dashboard is not live yet.
 
 ## How it works
 
