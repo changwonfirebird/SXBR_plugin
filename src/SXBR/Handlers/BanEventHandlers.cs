@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.Text.Json;
 using LabApi.Events.Arguments.ServerEvents;
@@ -30,6 +31,7 @@ namespace SXBR.Handlers
         public void OnBanRevoked(BanRevokedEventArgs ev)
         {
             if (!GameBans.TryMap(ev.BanType, out var type) || ev.BanDetails == null || string.IsNullOrEmpty(ev.BanDetails.Id)) return;
+            if (_applying.Contains(Key(type, ev.BanDetails.Id))) return; // SXBR is rewriting this ban (duration change or lift)
             // Lifted in the game (by an admin or by SXBR itself): the ban is gone whatever its source.
             // Relay the stored record so the REVOKE carries the same content as the BAN it lifts.
             var stored = _store.FindActive(type, BanTarget.Normalize(type, ev.BanDetails.Id));
@@ -71,6 +73,61 @@ namespace SXBR.Handlers
             // A delivery applied on the main server is a ban that happened there, so local relay forwards it too.
             if (source != BanSource.Relay) Relay("BAN", record);
             return record;
+        }
+
+        /// <summary>
+        /// Changes the expiry of a ban this server holds (dashboard "change duration", or a received EXPIRY). The game update
+        /// runs under the collection guard so the ban keeps its source (an issued or external ban is not turned into a local one).
+        /// </summary>
+        internal bool ChangeExpiry(BanRecord record, DateTimeOffset? expiresAt)
+        {
+            var current = GameBans.FindActive(record.TargetType, BanTarget.Normalize(record.TargetType, record.Target));
+            if (current == null) return false;
+            if (!RewriteGame(record, current, expiresAt)) return false;
+            return _store.SetExpiry(record.BanRef, expiresAt);
+        }
+
+        /// <summary>
+        /// Soft lift (dashboard "lift", or a received LIFT): the game's ban is rewritten with its expiry equal to its issue time,
+        /// and the record keeps the ban with ExpiresAt = IssuedAt. Nothing is deleted; the ban is simply over.
+        /// </summary>
+        internal bool Lift(BanRecord record)
+        {
+            var current = GameBans.FindActive(record.TargetType, BanTarget.Normalize(record.TargetType, record.Target));
+            if (current == null) return false;
+            if (!RewriteGame(record, current, GameBans.FromTicks(current.IssuanceTime))) return false;
+            return _store.Lift(record.BanRef);
+        }
+
+        /// <summary>
+        /// Sends a dashboard edit (EXPIRY or LIFT) to the rest of the group with the record as it is now. Unlike ban events it
+        /// does not depend on the group's local relay setting: the dashboard asked for it. Main server only.
+        /// </summary>
+        internal void RelayEdit(string kind, BanRecord record)
+        {
+            if (!_store.IsMain) return;
+            _store.EnqueueRelay(new RelayItem
+            {
+                Kind = kind,
+                Payload = JsonSerializer.Serialize(BanPayload.From(record), LocalBanStore.Wire),
+            });
+        }
+
+        /// <summary>Queues an edit received from another group for the rest of this group, like a received ban (local relay on).</summary>
+        internal void RelayReceivedEdit(string kind, BanRecord record) => Relay(kind, record);
+
+        private bool RewriteGame(BanRecord record, BanDetails current, DateTimeOffset? expiresAt)
+        {
+            var key = Key(record.TargetType, record.Target);
+            _applying.Add(key);
+            try
+            {
+                return GameBans.ChangeExpiry(record.TargetType, current, expiresAt);
+            }
+            finally
+            {
+                _applying.Remove(key);
+            }
         }
 
         private void Capture(BanHandler.BanType banType, BanDetails details)

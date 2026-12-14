@@ -118,7 +118,9 @@ namespace SXBR.Bans
                 _data.GroupId = groupId;
                 _data.Main = main;
                 _data.LocalRelay = localRelay;
-                if (!main || !localRelay) _data.Relays.Clear(); // only the main server with local relay on sends relays
+                // Only the main server sends relays: BAN/REVOKE with local relay on, EXPIRY/LIFT whenever a dashboard edit asked for it.
+                if (!main) _data.Relays.Clear();
+                else if (!localRelay) _data.Relays.RemoveAll(r => r.Kind == "BAN" || r.Kind == "REVOKE");
                 var changed = 0;
                 if (defaultScope != null)
                 {
@@ -274,6 +276,40 @@ namespace SXBR.Bans
             var now = DateTimeOffset.UtcNow;
             lock (_lock)
                 return _data.Bans.Where(b => b.IsActive(now) && b.BanRef.StartsWith(refPrefix, StringComparison.OrdinalIgnoreCase)).ToList();
+        }
+
+        /// <summary>Sets a new expiry (null = permanent) on an active ban. Returns false if there is none.</summary>
+        public bool SetExpiry(string banRef, DateTimeOffset? expiresAt)
+        {
+            var now = DateTimeOffset.UtcNow;
+            lock (_lock)
+            {
+                var ban = _data.Bans.FirstOrDefault(b => b.BanRef == banRef && b.IsActive(now));
+                if (ban == null) return false;
+                ban.ExpiresAt = expiresAt;
+                Save();
+                return true;
+            }
+        }
+
+        /// <summary>Soft lift: sets the expiry to the issue time, so the record stays but the ban is over. False if the ban is unknown or revoked.</summary>
+        public bool Lift(string banRef)
+        {
+            lock (_lock)
+            {
+                var ban = _data.Bans.FirstOrDefault(b => b.BanRef == banRef && !b.Revoked);
+                if (ban == null) return false;
+                ban.ExpiresAt = ban.IssuedAt;
+                Save();
+                return true;
+            }
+        }
+
+        /// <summary>The active ban on the target that the plugin applied (delivery, issued or relay), or null.</summary>
+        public BanRecord FindActiveReceived(BanTargetType type, string normalizedTarget)
+        {
+            var now = DateTimeOffset.UtcNow;
+            lock (_lock) return _data.Bans.FirstOrDefault(b => b.IsActive(now) && b.IsReceived && b.SameTarget(type, normalizedTarget));
         }
 
         /// <summary>Changes the scope of an active ban. Returns false if there is none or it already has that scope.</summary>

@@ -20,13 +20,13 @@ namespace SXBR
     /// </summary>
     public sealed class SxbrPlugin : Plugin<SxbrConfig>
     {
-        public const string PluginVersion = "0.7.0";
+        public const string PluginVersion = "0.8.0";
 
         /// <summary>
         /// Plugin API protocol version. Must equal the central server's X-SXBR-Protocol value exactly, or the plugin stops.
         /// Raised only when the plugin API changes incompatibly (not on every release).
         /// </summary>
-        public const int Protocol = 2;
+        public const int Protocol = 3;
 
         /// <summary>Why the plugin stopped (protocol mismatch), or null while it runs.</summary>
         internal string Halted => Volatile.Read(ref _halted);

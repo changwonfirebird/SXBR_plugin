@@ -231,6 +231,8 @@ namespace SXBR.Relay
 
         private async Task<string> HandleIncomingAsync(IncomingItem item)
         {
+            if (item.Type == "EDIT") return await HandleEditAsync(item).ConfigureAwait(false);
+
             BanSource source;
             // Older central servers send no origin: treat the delivery as external, as before.
             if (item.Type == "DELIVERY") source = item.Origin == "ISSUED" ? BanSource.Issued : BanSource.Delivery;
@@ -243,6 +245,9 @@ namespace SXBR.Relay
             if (!BanTarget.IsValid(payload.TargetType, payload.Target)) return "REJECTED";
             payload.Nickname = BanTarget.CleanText(payload.Nickname, 100);
             payload.Reason = BanTarget.CleanText(payload.Reason, 1000);
+
+            if (item.Kind == "EXPIRY" || item.Kind == "LIFT")
+                return await MainThread.Run(() => ApplyReceivedEdit(item, payload, source)).ConfigureAwait(false);
 
             if (item.Kind == "REVOKE")
             {
@@ -284,6 +289,74 @@ namespace SXBR.Relay
             }).ConfigureAwait(false);
         }
 
+        /// <summary>
+        /// A duration change or lift sent by another group (DELIVERY) or by this group's main server (RELAY). Payload is the
+        /// ban as it is after the change. Only the ban this server received for the same target is changed (bans issued here
+        /// stay, like REVOKE); without one the answer is APPLIED and nothing changes.
+        /// </summary>
+        private string ApplyReceivedEdit(IncomingItem item, BanPayload payload, BanSource source)
+        {
+            var handlers = _plugin.BanHandlers;
+            if (handlers == null) throw new InvalidOperationException("SXBR is stopped.");
+            var record = _store.FindActiveReceived(payload.TargetType, payload.Target);
+            if (record == null)
+            {
+                _plugin.Debug(Label(item) + ": no received ban on " + BanTarget.Mask(payload.TargetType, payload.Target) + ", nothing to change.");
+                return "APPLIED";
+            }
+            var lift = item.Kind == "LIFT" || (payload.ExpiresAt != null && payload.ExpiresAt <= DateTimeOffset.UtcNow);
+            if (!lift && record.ExpiresAt == payload.ExpiresAt) return "APPLIED";
+            if (!(lift ? handlers.Lift(record) : handlers.ChangeExpiry(record, payload.ExpiresAt))) return "REJECTED";
+            Logger.Info("[SXBR] Ban " + record.BanRef + (lift ? " lifted" : " now expires " + (payload.ExpiresAt?.ToString("u") ?? "never"))
+                        + " (" + Label(item) + ").");
+            // A change received on the main server is passed on like a received ban (local relay on).
+            if (source != BanSource.Relay) handlers.RelayReceivedEdit(lift ? "LIFT" : "EXPIRY", _store.FindByRef(record.BanRef) ?? record);
+            return "APPLIED";
+        }
+
+        /// <summary>
+        /// Dashboard edit of a ban held here (main server only). Payload {banRef, expiresAt, relayLocal}.
+        /// EXPIRY: new expiry, null = permanent. LIFT: soft lift, the expiry becomes the issue time.
+        /// APPLIED when the game's ban was changed, REJECTED when the ban is gone, was relayed here, or the request is unknown.
+        /// With relayLocal the changed ban is relayed (same kind) so the group's other servers change their copies too.
+        /// </summary>
+        private async Task<string> HandleEditAsync(IncomingItem item)
+        {
+            if (item.Kind != "EXPIRY" && item.Kind != "LIFT") return "REJECTED";
+            var lift = item.Kind == "LIFT";
+            EditPayload edit;
+            try { edit = string.IsNullOrEmpty(item.Payload) ? null : JsonSerializer.Deserialize<EditPayload>(item.Payload, LocalBanStore.Json); }
+            catch (JsonException) { edit = null; }
+            if (edit == null || string.IsNullOrWhiteSpace(edit.BanRef)) return "REJECTED";
+            if (!lift && edit.ExpiresAt != null && edit.ExpiresAt <= DateTimeOffset.UtcNow) return "REJECTED";
+
+            return await MainThread.Run(() =>
+            {
+                var handlers = _plugin.BanHandlers;
+                if (handlers == null) throw new InvalidOperationException("SXBR is stopped.");
+                if (!_store.IsMain) return "REJECTED";
+                var record = _store.FindByRef(edit.BanRef);
+                if (record == null || record.Source == BanSource.Relay) return "REJECTED";
+                // Already done: the result was lost last time (the relay, if asked for, was queued then).
+                if (lift ? record.IsLifted : record.IsActive(DateTimeOffset.UtcNow) && record.ExpiresAt == edit.ExpiresAt) return "APPLIED";
+                if (!record.IsActive(DateTimeOffset.UtcNow)) return "REJECTED";
+                if (!(lift ? handlers.Lift(record) : handlers.ChangeExpiry(record, edit.ExpiresAt))) return "REJECTED";
+                Logger.Info("[SXBR] Ban " + record.BanRef + (lift ? " lifted (expiry set to its issue time)" : " now expires " + (edit.ExpiresAt?.ToString("u") ?? "never"))
+                            + " (dashboard edit " + item.Id + (edit.RelayLocal ? ", sent to the group's other servers" : "") + ").");
+                if (edit.RelayLocal) handlers.RelayEdit(item.Kind, _store.FindByRef(record.BanRef) ?? record);
+                return "APPLIED";
+            }).ConfigureAwait(false);
+        }
+
+        private sealed class EditPayload
+        {
+            public string BanRef { get; set; }
+            /// <summary>EXPIRY only. Null = permanent.</summary>
+            public DateTimeOffset? ExpiresAt { get; set; }
+            /// <summary>Also change the copies on the group's other servers (relay).</summary>
+            public bool RelayLocal { get; set; }
+        }
+
         private void BuildExports(List<string> refs, out List<ExportDto> exports, out List<string> missing)
         {
             exports = new List<ExportDto>();
@@ -292,7 +365,8 @@ namespace SXBR.Relay
             foreach (var r in refs)
             {
                 var b = _store.FindByRef(r);
-                if (b == null || !b.IsActive(now) || b.Scope != BanScope.PUBLIC || b.Source == BanSource.Relay)
+                // A softly lifted ban is still exported: the dashboard sends the lift to shared groups with its content.
+                if (b == null || !(b.IsActive(now) || b.IsLifted) || b.Scope != BanScope.PUBLIC || b.Source == BanSource.Relay)
                     missing.Add(r);
                 else
                     exports.Add(new ExportDto { BanRef = b.BanRef, Payload = JsonSerializer.Serialize(BanPayload.From(b), LocalBanStore.Wire) });
