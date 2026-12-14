@@ -276,6 +276,20 @@ namespace SXBR.Bans
                 return _data.Bans.Where(b => b.IsActive(now) && b.BanRef.StartsWith(refPrefix, StringComparison.OrdinalIgnoreCase)).ToList();
         }
 
+        /// <summary>Sets a new expiry (null = permanent) on an active ban. Returns false if there is none.</summary>
+        public bool SetExpiry(string banRef, DateTimeOffset? expiresAt)
+        {
+            var now = DateTimeOffset.UtcNow;
+            lock (_lock)
+            {
+                var ban = _data.Bans.FirstOrDefault(b => b.BanRef == banRef && b.IsActive(now));
+                if (ban == null) return false;
+                ban.ExpiresAt = expiresAt;
+                Save();
+                return true;
+            }
+        }
+
         /// <summary>Changes the scope of an active ban. Returns false if there is none or it already has that scope.</summary>
         public bool SetScope(string banRef, BanScope scope)
         {

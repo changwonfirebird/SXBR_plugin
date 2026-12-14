@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.Text.Json;
 using LabApi.Events.Arguments.ServerEvents;
@@ -71,6 +72,28 @@ namespace SXBR.Handlers
             // A delivery applied on the main server is a ban that happened there, so local relay forwards it too.
             if (source != BanSource.Relay) Relay("BAN", record);
             return record;
+        }
+
+        /// <summary>
+        /// Changes the expiry of a ban this server holds (dashboard "change duration"). The game update runs under the
+        /// collection guard so the ban keeps its source (an issued or external ban is not turned into a local one).
+        /// Bans already copied to other servers by group relay are not changed.
+        /// </summary>
+        internal bool ChangeExpiry(BanRecord record, DateTimeOffset? expiresAt)
+        {
+            var current = GameBans.FindActive(record.TargetType, BanTarget.Normalize(record.TargetType, record.Target));
+            if (current == null) return false;
+            var key = Key(record.TargetType, record.Target);
+            _applying.Add(key);
+            try
+            {
+                if (!GameBans.ChangeExpiry(record.TargetType, current, expiresAt)) return false;
+            }
+            finally
+            {
+                _applying.Remove(key);
+            }
+            return _store.SetExpiry(record.BanRef, expiresAt);
         }
 
         private void Capture(BanHandler.BanType banType, BanDetails details)

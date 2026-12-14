@@ -231,6 +231,8 @@ namespace SXBR.Relay
 
         private async Task<string> HandleIncomingAsync(IncomingItem item)
         {
+            if (item.Type == "EDIT") return await HandleEditAsync(item).ConfigureAwait(false);
+
             BanSource source;
             // Older central servers send no origin: treat the delivery as external, as before.
             if (item.Type == "DELIVERY") source = item.Origin == "ISSUED" ? BanSource.Issued : BanSource.Delivery;
@@ -282,6 +284,40 @@ namespace SXBR.Relay
                 if (kicked > 0) _plugin.Debug("Disconnected " + kicked + " online player(s) for " + item.Type + " " + item.Id + ".");
                 return "APPLIED";
             }).ConfigureAwait(false);
+        }
+
+        /// <summary>
+        /// Dashboard edit of a ban held here (main server only). EXPIRY: payload {banRef, expiresAt}, null expiresAt = permanent.
+        /// APPLIED when the game's ban was changed, REJECTED when the ban is gone, was relayed here, or the request is unknown.
+        /// </summary>
+        private async Task<string> HandleEditAsync(IncomingItem item)
+        {
+            if (item.Kind != "EXPIRY") return "REJECTED";
+            EditPayload edit;
+            try { edit = string.IsNullOrEmpty(item.Payload) ? null : JsonSerializer.Deserialize<EditPayload>(item.Payload, LocalBanStore.Json); }
+            catch (JsonException) { edit = null; }
+            if (edit == null || string.IsNullOrWhiteSpace(edit.BanRef)) return "REJECTED";
+            if (edit.ExpiresAt != null && edit.ExpiresAt <= DateTimeOffset.UtcNow) return "REJECTED";
+
+            return await MainThread.Run(() =>
+            {
+                var handlers = _plugin.BanHandlers;
+                if (handlers == null) throw new InvalidOperationException("SXBR is stopped.");
+                if (!_store.IsMain) return "REJECTED";
+                var record = _store.FindByRef(edit.BanRef);
+                if (record == null || !record.IsActive(DateTimeOffset.UtcNow) || record.Source == BanSource.Relay) return "REJECTED";
+                if (record.ExpiresAt == edit.ExpiresAt) return "APPLIED"; // the result was lost last time
+                if (!handlers.ChangeExpiry(record, edit.ExpiresAt)) return "REJECTED";
+                Logger.Info("[SXBR] Ban " + record.BanRef + " now expires " + (edit.ExpiresAt?.ToString("u") ?? "never") + " (dashboard edit " + item.Id + ").");
+                return "APPLIED";
+            }).ConfigureAwait(false);
+        }
+
+        private sealed class EditPayload
+        {
+            public string BanRef { get; set; }
+            /// <summary>Null = permanent.</summary>
+            public DateTimeOffset? ExpiresAt { get; set; }
         }
 
         private void BuildExports(List<string> refs, out List<ExportDto> exports, out List<string> missing)

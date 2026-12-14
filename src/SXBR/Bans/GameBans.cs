@@ -82,6 +82,32 @@ namespace SXBR.Bans
             return BanHandler.IssueBan(details, ToGame(p.TargetType));
         }
 
+        /// <summary>The game's active ban on this target, or null.</summary>
+        public static BanDetails FindActive(BanTargetType type, string normalizedTarget)
+        {
+            var now = DateTimeOffset.UtcNow;
+            return (BanHandler.GetBans(ToGame(type)) ?? new List<BanDetails>())
+                .FirstOrDefault(d => d != null && BanTarget.Normalize(type, d.Id) == normalizedTarget && (ExpiryFromTicks(d.Expires) ?? DateTimeOffset.MaxValue) > now);
+        }
+
+        /// <summary>
+        /// Rewrites an existing game ban with a new expiry (null = permanent). Issuing a ban for an Id that is already banned
+        /// updates it in place (the game raises BanUpdating/BanUpdated), so name, reason, issuer and issue time stay.
+        /// </summary>
+        public static bool ChangeExpiry(BanTargetType type, BanDetails current, DateTimeOffset? expires)
+        {
+            var details = new BanDetails
+            {
+                OriginalName = current.OriginalName,
+                Id = current.Id,
+                IssuanceTime = current.IssuanceTime,
+                Expires = ExpiryToTicks(expires),
+                Reason = current.Reason,
+                Issuer = current.Issuer,
+            };
+            return BanHandler.IssueBan(details, ToGame(type));
+        }
+
         public static void Remove(BanTargetType type, string target) => BanHandler.RemoveBan(target, ToGame(type));
 
         /// <summary>Disconnects online players matching the target. Northwood staff are never kicked (CSG 7.1.1).</summary>
