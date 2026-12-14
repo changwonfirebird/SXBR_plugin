@@ -52,6 +52,9 @@ namespace SXBR.Bans
 
         public bool IsActive(DateTimeOffset now) => !Revoked && (ExpiresAt == null || ExpiresAt > now);
 
+        /// <summary>Lifted softly from the dashboard: the record stays, with the expiry set to the issue time.</summary>
+        public bool IsLifted => !Revoked && ExpiresAt != null && ExpiresAt == IssuedAt;
+
         public bool SameTarget(BanTargetType type, string normalizedTarget) => TargetType == type && Target == normalizedTarget;
     }
 
@@ -59,7 +62,7 @@ namespace SXBR.Bans
     public sealed class RelayItem
     {
         public string ClientRef { get; set; } = Guid.NewGuid().ToString("N");
-        /// <summary>BAN or REVOKE.</summary>
+        /// <summary>BAN or REVOKE; EXPIRY or LIFT for a dashboard edit sent to the group's other servers.</summary>
         public string Kind { get; set; }
         /// <summary>BanPayload JSON.</summary>
         public string Payload { get; set; }
