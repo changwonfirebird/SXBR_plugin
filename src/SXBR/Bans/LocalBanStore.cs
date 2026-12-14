@@ -42,6 +42,10 @@ namespace SXBR.Bans
             public BanScope? DefaultScope { get; set; }
             /// <summary>Last bulk scope change seen from the dashboard.</summary>
             public int? ScopeApplySeq { get; set; }
+            /// <summary>Prefix for bans received through the local relay (empty = none). Null until the dashboard sent it.</summary>
+            public string RelayPrefix { get; set; }
+            /// <summary>Prefix for bans received as external shares (empty = none). Null until the dashboard sent it.</summary>
+            public string ExternalPrefix { get; set; }
             public List<BanRecord> Bans { get; set; } = new List<BanRecord>();
             public List<RelayItem> Relays { get; set; } = new List<RelayItem>();
         }
@@ -95,6 +99,20 @@ namespace SXBR.Bans
         /// <summary>True when this server is the main server and the group relays its bans to the other servers.</summary>
         public bool RelaysOwnBans { get { lock (_lock) return _data.Main && _data.LocalRelay; } }
 
+        /// <summary>
+        /// Text put before the reason of a ban received from this source: the relay prefix for Relay, the external prefix for
+        /// Delivery. Null for other sources and before the dashboard sent it; an empty string means none.
+        /// </summary>
+        public string ReceivedPrefix(BanSource source)
+        {
+            lock (_lock)
+            {
+                if (source == BanSource.Relay) return _data.RelayPrefix;
+                if (source == BanSource.Delivery) return _data.ExternalPrefix;
+                return null;
+            }
+        }
+
         /// <summary>The dashboard's default scope, or null before it arrived (the plugin config's DefaultScope applies then).</summary>
         public BanScope? DefaultScope { get { lock (_lock) return _data.DefaultScope; } }
 
@@ -110,11 +128,14 @@ namespace SXBR.Bans
         /// The first value seen is only stored, so joining a group never changes existing bans.
         /// Returns how many bans changed scope.
         /// </summary>
-        public int SetConfig(int version, long? groupId, bool main, bool localRelay, BanScope? defaultScope, int? scopeApplySeq)
+        public int SetConfig(int version, long? groupId, bool main, bool localRelay, BanScope? defaultScope, int? scopeApplySeq,
+                             string relayPrefix, string externalPrefix)
         {
             lock (_lock)
             {
                 _data.ConfigVersion = version;
+                _data.RelayPrefix = relayPrefix;
+                _data.ExternalPrefix = externalPrefix;
                 _data.GroupId = groupId;
                 _data.Main = main;
                 _data.LocalRelay = localRelay;

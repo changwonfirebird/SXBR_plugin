@@ -68,7 +68,8 @@ namespace SXBR.Bans
                 .Any(d => d != null && BanTarget.Normalize(type, d.Id) == normalizedTarget && (ExpiryFromTicks(d.Expires) ?? DateTimeOffset.MaxValue) > now);
         }
 
-        public static bool Issue(BanPayload p)
+        /// <summary>Writes the ban to the game's ban list with the given reason (the payload's reason, or a prefixed one).</summary>
+        public static bool Issue(BanPayload p, string reason)
         {
             var details = new BanDetails
             {
@@ -76,7 +77,7 @@ namespace SXBR.Bans
                 Id = p.Target,
                 IssuanceTime = DateTime.UtcNow.Ticks,
                 Expires = ExpiryToTicks(p.ExpiresAt),
-                Reason = string.IsNullOrEmpty(p.Reason) ? "Banned (SXBR)" : p.Reason,
+                Reason = reason,
                 Issuer = Issuer,
             };
             return BanHandler.IssueBan(details, ToGame(p.TargetType));

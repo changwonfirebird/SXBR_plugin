@@ -142,7 +142,7 @@ namespace SXBR.Relay
                 var wasMain = _store.IsMain;
                 BanScope? scope = Enum.TryParse(response.Config.DefaultScope, out BanScope parsed) ? parsed : (BanScope?)null;
                 var rescoped = _store.SetConfig(response.Config.Version, response.Config.GroupId, response.Config.Main, response.Config.LocalRelay,
-                    scope, response.Config.ScopeApplySeq);
+                    scope, response.Config.ScopeApplySeq, response.Config.RelayPrefix, response.Config.ExternalPrefix);
                 if (response.Config.Main && !wasMain) _lastBanViewSignature = null; // send the full list on the next report
                 Logger.Info("[SXBR] Applied dashboard settings v" + response.Config.Version + ": group " + response.Config.GroupId
                             + (response.Config.Main ? ", main server" + (response.Config.LocalRelay ? ", local relay on" : "") : ", not the main server")
@@ -283,7 +283,7 @@ namespace SXBR.Relay
                 // Already banned (by this server, the group's own sharing, or an earlier relay): do not register twice.
                 if (GameBans.IsBanned(payload.TargetType, payload.Target)) return "DUPLICATE";
                 if (handlers.ApplyReceived(payload, source, item.Id) == null) return "REJECTED";
-                var kicked = GameBans.KickMatching(payload.TargetType, payload.Target, string.IsNullOrEmpty(payload.Reason) ? "Banned (SXBR)" : payload.Reason);
+                var kicked = GameBans.KickMatching(payload.TargetType, payload.Target, handlers.GameReason(payload, source));
                 if (kicked > 0) _plugin.Debug("Disconnected " + kicked + " online player(s) for " + item.Type + " " + item.Id + ".");
                 return "APPLIED";
             }).ConfigureAwait(false);

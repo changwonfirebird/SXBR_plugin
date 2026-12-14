@@ -106,6 +106,10 @@ namespace SXBR.Relay
         public string DefaultScope { get; set; }
         /// <summary>Raised when the dashboard asks to apply DefaultScope to existing bans issued here. Null from older servers.</summary>
         public int? ScopeApplySeq { get; set; }
+        /// <summary>Text put before the reason of a ban received through the local relay. Empty = none. Null from older servers.</summary>
+        public string RelayPrefix { get; set; }
+        /// <summary>Text put before the reason of a ban received as an external share. Empty = none. Null from older servers.</summary>
+        public string ExternalPrefix { get; set; }
     }
 
     public sealed class IncomingItem
