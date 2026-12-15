@@ -1,83 +1,83 @@
-# SXBR plugin
+# SXBR 플러그인
 
-LabAPI plugin for **SXBR (SCP:SL Cross-server Ban Relay)**. Server owners group their servers in the SXBR dashboard,
-agree to share with other groups, and pick bans to send to them. This plugin reports the bans, hands over the ones you pick,
-and writes the bans you receive into the game's own ban list.
+**SXBR (SCP:SL Cross-server Ban Relay, 서버 간 밴 중계)** 용 LabAPI 플러그인입니다. 서버 운영자는 SXBR 대시보드에서 서버를 그룹으로 묶고,
+다른 그룹과 공유하기로 합의한 뒤, 보낼 밴을 직접 고릅니다. 이 플러그인은 밴을 보고하고, 고른 밴을 넘겨주며,
+받은 밴을 게임 자체의 밴 목록에 기록합니다.
 
-- Target: SCP:SL 15 dedicated server, LabAPI 2.0 (.NET Framework 4.8 / Unity Mono)
-- Dashboard and API: https://sxbr.abmj.it.kr (`/api`)
-- Status: **0.9.2** (plugin protocol 3; needs a central server with the same protocol). The dashboard is not live yet.
+- 대상: SCP:SL 15 전용 서버, LabAPI 2.0 (.NET Framework 4.8 / Unity Mono)
+- 대시보드 및 API: https://sxbr.abmj.it.kr (`/api`)
+- 상태: **0.9.2** (플러그인 프로토콜 3, 같은 프로토콜의 중앙 서버 필요). 대시보드는 아직 공개되지 않았습니다.
 
-## How it works
+## 동작 방식
 
-SXBR uses the game's own ban system. The plugin does not hook pre-authentication or player join/leave; received bans are
-written to the game's ban list and the game enforces them.
+SXBR는 게임의 기본 밴 시스템을 사용합니다. 플러그인은 인증 전 단계나 플레이어 접속/퇴장에 개입하지 않으며, 받은 밴은
+게임의 밴 목록에 기록되고 게임이 직접 집행합니다.
 
-| Feature | Notes |
+| 기능 | 설명 |
 | --- | --- |
-| Ban list | Bans in the game's ban files (`BanIssued` / `BanUpdated` / `BanRevoked`, plus the existing list at startup) are tracked in `Configs/<port>/SXBR-data/sxbr-data.json` with a scope and an origin. |
-| Scope | `LOCAL` bans are never propagated and appear in the dashboard without content. `PUBLIC` bans can be picked in the dashboard and sent to groups you share with. Nothing is sent to other groups automatically. New bans (and bans imported the first time) get the group's default scope set in the dashboard; changing it there can also change existing bans issued on the group's servers if you choose so (received bans keep theirs). |
-| Report (every 60 s) | One stateless HTTPS call with the server port and stats. Only the group's **main server** also sends the ban list, hands over the originals the dashboard asked for, applies approved bans from other groups, and sends relays. |
-| Receiving from other groups | Always reviewed first: only bans your group approved reach the main server. Already banned (same normalized user ID or IP) → `DUPLICATE`. Otherwise the ban is added to the game's ban list with issuer `SXBR`, matching online players are disconnected (never Northwood staff), and the result is `APPLIED`. Bans your group issued from the dashboard or Discord (`/sxbr ban`) arrive the same way without review and are listed as *issued*, separate from bans received from other groups. A *test* ban only confirms delivery: it is logged and answered without touching the game's ban list. Single IPv4/IPv6 addresses only; the game matches IP bans by exact address. Results of one report are sent back in one call. |
-| Group relay | Optional, off by default (your group may already share bans its own way). With *local relay* on, the main server sends every ban, unban, duration change (including permanent) and lift that happens on it to the group's other servers, each as its own kind (BAN, REVOKE, EXPIRY, LIFT). With *external relay* on, the central server relays bans the main server accepted from other groups. The other servers apply relays the same way and send nothing themselves. |
-| Collection guard | While the plugin writes a received ban, the resulting game event is not taken as a ban of this server; the ban is stored with its origin (delivery or relay id) so it is not sent again as your own. |
-| Duration changes and lifts | The dashboard can change when a ban on the main server expires (or make it permanent), or lift it softly: the expiry becomes the issue time, so the ban is over but its record stays. The request comes with the next report; the plugin rewrites that game ban in place (name, reason and issuer stay) and answers `APPLIED`, or `REJECTED` if the ban is gone. |
-| Edit propagation | For each change the dashboard can also ask to apply it on the group's other servers (the main server relays it as `EXPIRY`/`LIFT`, whatever the local relay setting) and to send it to shared groups (after their review, like any propagation). A server that receives such a change only changes the ban it received for the same target; bans issued there stay. |
-| Revokes | A received revoke lifts only a ban the plugin applied. Bans issued on your server are never lifted by someone else. |
-| Protocol check | With a server key, the plugin first asks the central server for its protocol version (`GET /api/v1/plugin/protocol`) and starts nothing (no ban import, no ban collection, no report) until it matches. Every later response carries the version in the `X-SXBR-Protocol` header; if it ever differs, the plugin **stops completely** and logs an error until you install the matching build and restart the server. While the central server cannot be reached, the plugin waits and checks again every cycle. |
+| 밴 목록 | 게임 밴 파일의 밴(`BanIssued` / `BanUpdated` / `BanRevoked`, 시작 시 기존 목록 포함)은 범위(scope)와 출처(origin)와 함께 `Configs/<port>/SXBR-data/sxbr-data.json`에 추적됩니다. |
+| 범위(scope) | `LOCAL` 밴은 절대 전파되지 않으며 대시보드에 내용 없이 표시됩니다. `PUBLIC` 밴은 대시보드에서 골라 공유 중인 그룹에 보낼 수 있습니다. 다른 그룹으로 자동 전송되는 것은 없습니다. 새 밴(과 처음 가져온 밴)에는 대시보드에서 정한 그룹 기본 범위가 적용되며, 대시보드에서 이를 바꿀 때 선택하면 그룹 서버에서 발행된 기존 밴의 범위도 함께 바뀝니다(받은 밴은 유지). |
+| 보고(60초마다) | 서버 포트와 통계를 담은 상태 비저장 HTTPS 호출 1회. 그룹의 **메인 서버**만 추가로 밴 목록을 보내고, 대시보드가 요청한 원본을 넘기고, 다른 그룹에서 승인된 밴을 적용하고, 중계를 보냅니다. |
+| 다른 그룹에서 받기 | 항상 먼저 검토합니다. 그룹이 승인한 밴만 메인 서버에 도달합니다. 이미 밴된 경우(정규화한 사용자 ID 또는 IP 동일)는 `DUPLICATE`입니다. 그렇지 않으면 발행자 `SXBR`로 게임 밴 목록에 추가하고, 일치하는 접속 중 플레이어는 연결을 끊으며(Northwood 직원은 제외), 결과는 `APPLIED`입니다. 대시보드나 Discord(`/sxbr ban`)에서 그룹이 발행한 밴은 검토 없이 같은 방식으로 도착하며, 다른 그룹에서 받은 밴과 구분되어 *발행(issued)*으로 표시됩니다. *테스트* 밴은 전달 여부만 확인하며, 기록하고 응답할 뿐 게임 밴 목록은 건드리지 않습니다. 단일 IPv4/IPv6 주소만 지원하며, 게임은 IP 밴을 정확히 일치하는 주소로만 판단합니다. 한 번의 보고 결과는 한 번의 호출로 되돌려 보냅니다. |
+| 그룹 중계 | 선택 사항이며 기본값은 꺼짐입니다(그룹이 이미 자체 방식으로 밴을 공유하고 있을 수 있기 때문). *로컬 중계*를 켜면 메인 서버는 자신에게서 일어난 모든 밴, 해제, 기간 변경(영구 포함), 해제(lift)를 그룹의 다른 서버에 각각의 종류(BAN, REVOKE, EXPIRY, LIFT)로 보냅니다. *외부 중계*를 켜면 중앙 서버가 메인 서버가 다른 그룹에서 수락한 밴을 중계합니다. 다른 서버들은 중계를 같은 방식으로 적용하며 스스로는 아무것도 보내지 않습니다. |
+| 수집 방지 | 플러그인이 받은 밴을 기록하는 동안 그로 인해 발생한 게임 이벤트는 이 서버의 밴으로 취급되지 않습니다. 밴은 출처(전달 또는 중계 ID)와 함께 저장되어 내 밴으로 다시 전송되지 않습니다. |
+| 기간 변경과 해제 | 대시보드에서 메인 서버 밴의 만료 시점을 바꾸거나(영구로 변경 포함) 소프트 해제할 수 있습니다. 소프트 해제는 만료 시각을 발행 시각으로 바꿔 밴은 끝나지만 기록은 남습니다. 요청은 다음 보고와 함께 도착하며, 플러그인은 해당 게임 밴을 그 자리에서 고쳐 쓰고(이름, 사유, 발행자는 유지) `APPLIED`로 응답합니다. 밴이 이미 없으면 `REJECTED`입니다. |
+| 변경 전파 | 각 변경에 대해 대시보드는 그룹의 다른 서버에 적용(메인 서버가 로컬 중계 설정과 무관하게 `EXPIRY`/`LIFT`로 중계)하거나 공유 그룹에 전송(다른 전파와 마찬가지로 그쪽 검토 후)하도록 함께 요청할 수 있습니다. 이런 변경을 받은 서버는 같은 대상에 대해 받은 밴만 변경하며, 그 서버에서 발행한 밴은 그대로 둡니다. |
+| 해제(revoke) | 받은 revoke는 플러그인이 적용한 밴만 해제합니다. 내 서버에서 발행한 밴은 다른 곳에서 해제할 수 없습니다. |
+| 프로토콜 확인 | 서버 키가 있으면 플러그인은 먼저 중앙 서버에 프로토콜 버전을 물어보고(`GET /api/v1/plugin/protocol`), 일치할 때까지 아무것도(밴 가져오기, 밴 수집, 보고) 시작하지 않습니다. 이후 모든 응답은 `X-SXBR-Protocol` 헤더로 버전을 알려주며, 달라지면 플러그인은 **완전히 중지**하고 오류를 기록합니다. 맞는 빌드를 설치하고 서버를 재시작해야 합니다. 중앙 서버에 연결할 수 없는 동안에는 대기하며 매 주기마다 다시 확인합니다. |
 
-### How data is handled
+### 데이터 처리
 
-- The dashboard list is a summary: user IDs and IPs are masked when `mask_in_dashboard` is on, and `LOCAL` bans carry no target or reason.
-- A ban you pick for propagation, and a relayed ban (user ID or IP, nickname, reason, times), is sent over HTTPS to the central server, stored there encrypted (AES-256-GCM) only until the receivers handle it (7 days at most), and then deleted.
-- Only groups you agreed to share with can receive your bans, and they review each one first.
+- 대시보드 목록은 요약본입니다. `mask_in_dashboard`가 켜져 있으면 사용자 ID와 IP가 가려지고, `LOCAL` 밴은 대상과 사유를 담지 않습니다.
+- 전파하려고 고른 밴과 중계되는 밴(사용자 ID 또는 IP, 닉네임, 사유, 시각)은 HTTPS로 중앙 서버에 전송되어 AES-256-GCM으로 암호화되어 저장되며, 수신자가 처리할 때까지만(최대 7일) 보관한 뒤 삭제됩니다.
+- 공유하기로 합의한 그룹만 내 밴을 받을 수 있고, 그 그룹은 각 밴을 먼저 검토합니다.
 
-## Install
+## 설치
 
-1. Build (below) or download `SXBR.dll` from Releases.
-2. Copy it to the LabAPI plugins folder (`%AppData%/SCP Secret Laboratory/LabAPI/plugins/<port>/`).
-3. Start the server once to generate the config, then set `server_key` to a key issued in the dashboard. The first report links the server to your account.
-4. Put the server in a group in the dashboard. The first server in a group is its main server.
+1. 아래 방법으로 빌드하거나 Releases에서 `SXBR.dll`을 내려받습니다.
+2. LabAPI 플러그인 폴더(`%AppData%/SCP Secret Laboratory/LabAPI/plugins/<port>/`)에 복사합니다.
+3. 서버를 한 번 시작해 설정 파일을 생성한 뒤, `server_key`에 대시보드에서 발급받은 키를 입력합니다. 첫 보고 때 서버가 내 계정에 연결됩니다.
+4. 대시보드에서 서버를 그룹에 넣습니다. 그룹의 첫 번째 서버가 메인 서버가 됩니다.
 
-Without a server key the plugin only tracks bans locally. With a key but no group it checks every cycle and does nothing else.
+서버 키가 없으면 플러그인은 로컬에서 밴만 추적합니다. 키는 있지만 그룹이 없으면 매 주기마다 확인만 하고 다른 일은 하지 않습니다.
 
-## Commands
+## 명령어
 
-Run in the Remote Admin console or the server console (game commands such as `/oban` need the `/` prefix there).
+Remote Admin 콘솔 또는 서버 콘솔에서 실행합니다(서버 콘솔에서 `/oban` 같은 게임 명령어는 `/` 접두사가 필요합니다).
 
-| Command | Permission | What it does |
+| 명령어 | 권한 | 기능 |
 | --- | --- | --- |
-| `sxbr status` | `sxbr.view` | Server key, group, main-server and relay state, ban counts |
-| `sxbr list [local\|received] [page]` | `sxbr.view` | Active bans with a short ref, scope, origin, masked target, expiry and reason |
-| `sxbr scope <ref> <LOCAL\|PUBLIC>` | `sxbr.manage` | Whether the dashboard may propagate a ban. Groups that already received it keep it until a revoke is propagated. |
+| `sxbr status` | `sxbr.view` | 서버 키, 그룹, 메인 서버 및 중계 상태, 밴 개수 |
+| `sxbr list [local\|received] [page]` | `sxbr.view` | 활성 밴을 짧은 ref, 범위, 출처, 마스킹된 대상, 만료, 사유와 함께 표시 |
+| `sxbr scope <ref> <LOCAL\|PUBLIC>` | `sxbr.manage` | 대시보드가 밴을 전파할 수 있는지 설정. 이미 받은 그룹은 revoke가 전파되기 전까지 그대로 유지합니다. |
 
-`sxbr.manage` includes `sxbr.view`. Grant them in LabAPI's `permissions.yml`. Bans from other groups arrive as `PUBLIC` (they can be passed on, but the dashboard does not preselect them); relayed bans cannot be changed.
+`sxbr.manage`는 `sxbr.view`를 포함합니다. 권한은 LabAPI의 `permissions.yml`에서 부여하세요. 다른 그룹에서 온 밴은 `PUBLIC`으로 도착하며(다시 전달할 수 있지만 대시보드에서 미리 선택되지는 않습니다), 중계된 밴은 변경할 수 없습니다.
 
-## Config
+## 설정
 
-| Key | Default | Meaning |
+| 키 | 기본값 | 의미 |
 | --- | --- | --- |
-| `api_base_url` | `https://sxbr.abmj.it.kr/api` | Central API |
-| `server_key` | empty | Server API key from the dashboard. Keep it secret. |
-| `default_scope` | `LOCAL` | Scope for new bans until the dashboard settings arrive: `LOCAL` or `PUBLIC`. After that the group's default scope (dashboard → Groups → group settings) is used. |
-| `mask_in_dashboard` | `true` | Mask user IDs and IPs in the dashboard list |
-| `report_interval_seconds` | `60` | Report interval (minimum 30) |
-| `debug` | `false` | Debug logs |
+| `api_base_url` | `https://sxbr.abmj.it.kr/api` | 중앙 API |
+| `server_key` | 비어 있음 | 대시보드에서 발급한 서버 API 키. 비밀로 유지하세요. |
+| `default_scope` | `LOCAL` | 대시보드 설정이 도착하기 전까지 새 밴에 쓰는 범위(`LOCAL` 또는 `PUBLIC`). 이후에는 그룹 기본 범위(대시보드 → 그룹 → 그룹 설정)가 사용됩니다. |
+| `mask_in_dashboard` | `true` | 대시보드 목록에서 사용자 ID와 IP 마스킹 |
+| `report_interval_seconds` | `60` | 보고 주기(최소 30) |
+| `debug` | `false` | 디버그 로그 |
 
-## Build
+## 빌드
 
-The game assemblies are proprietary and are not in this repository. Point the build at your server install:
+게임 어셈블리는 독점 소프트웨어이므로 이 저장소에 포함되어 있지 않습니다. 빌드가 서버 설치 경로를 가리키게 하세요.
 
 ```bash
-# Windows (default path C:\SCPSL15\SCPSL_Data\Managed)
+# Windows (기본 경로 C:\SCPSL15\SCPSL_Data\Managed)
 dotnet build src/SXBR/SXBR.csproj -c Release
 
-# Any OS
+# 모든 OS
 SL_MANAGED=/path/to/SCPSL_Data/Managed dotnet build src/SXBR/SXBR.csproj -c Release
 ```
 
-The project compiles against the game's own `mscorlib` and its bundled `System.Text.Json` / `System.Net.Http`, so the plugin needs no extra dependency DLLs.
+프로젝트는 게임 자체의 `mscorlib`와 번들된 `System.Text.Json` / `System.Net.Http`를 대상으로 컴파일되므로, 플러그인에 별도의 의존성 DLL이 필요하지 않습니다.
 
-## License
+## 라이선스
 
 [MIT](LICENSE)
