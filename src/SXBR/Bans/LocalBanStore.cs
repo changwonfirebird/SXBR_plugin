@@ -167,6 +167,32 @@ namespace SXBR.Bans
             lock (_lock) { _data.Relays.Add(item); Save(); }
         }
 
+        /// <summary>
+        /// Removes a REVOKE for the target that was queued a moment ago and returns the ban it lifted, or null. The game reports
+        /// a duration change as a revoke followed by a new ban; the caller turns the pair into one EXPIRY or LIFT.
+        /// </summary>
+        public BanPayload TakePendingRevoke(BanTargetType type, string target, TimeSpan window)
+        {
+            var normalized = BanTarget.Normalize(type, target);
+            var cutoff = DateTimeOffset.UtcNow - window;
+            lock (_lock)
+            {
+                for (var i = _data.Relays.Count - 1; i >= 0; i--)
+                {
+                    var item = _data.Relays[i];
+                    if (item.Kind != "REVOKE" || item.QueuedAt < cutoff) continue;
+                    BanPayload payload;
+                    try { payload = JsonSerializer.Deserialize<BanPayload>(item.Payload, Json); }
+                    catch (JsonException) { continue; }
+                    if (payload == null || payload.TargetType != type || BanTarget.Normalize(type, payload.Target) != normalized) continue;
+                    _data.Relays.RemoveAt(i);
+                    Save();
+                    return payload;
+                }
+                return null;
+            }
+        }
+
         public List<RelayItem> PeekRelays(int max)
         {
             lock (_lock) return _data.Relays.Take(max).ToList();

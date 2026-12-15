@@ -150,10 +150,33 @@ namespace SXBR.Handlers
         {
             if (!GameBans.TryMap(banType, out var type) || details == null || string.IsNullOrEmpty(details.Id)) return;
             if (_applying.Contains(Key(type, details.Id))) return; // ApplyReceived records it with its origin
+            // What the game reports is a change when the store already holds an active ban on the target; take its expiry first.
+            var before = _store.FindActive(type, BanTarget.Normalize(type, details.Id));
+            var hadBan = before != null;
+            var beforeExpiry = before?.ExpiresAt;
             var record = _store.Upsert(GameBans.ToRecord(type, details, _plugin.EffectiveDefaultScope, BanSource.Local), fromSxbr: false);
             _plugin.Debug("Recorded " + record.Scope + " ban " + record.BanRef + ".");
-            Relay("BAN", record);
+
+            if (!hadBan) RelayNewBan(record);
+            else if (beforeExpiry != record.ExpiresAt) Relay(ChangeKind(record), record);
+            // Same expiry on a known ban: the game's second event for one action (BanIssued after BanUpdated); nothing to send.
         }
+
+        /// <summary>
+        /// A ban seen in the game. When the game just reported a revoke for the same target (its way of changing a duration:
+        /// revoke, new ban, update), the pair is one duration change: sent as EXPIRY (permanent = no expiry) or LIFT, not as BAN + REVOKE + BAN.
+        /// </summary>
+        private void RelayNewBan(BanRecord record)
+        {
+            if (!_store.RelaysOwnBans) return;
+            var lifted = _store.TakePendingRevoke(record.TargetType, record.Target, TimeSpan.FromSeconds(5));
+            if (lifted == null) { Relay("BAN", record); return; }
+            if (lifted.ExpiresAt != record.ExpiresAt) Relay(ChangeKind(record), record);
+        }
+
+        /// <summary>LIFT when the new expiry is not after the issue time (the ban is over), otherwise EXPIRY (null expiry = permanent).</summary>
+        private static string ChangeKind(BanRecord record)
+            => record.ExpiresAt != null && record.ExpiresAt <= record.IssuedAt ? "LIFT" : "EXPIRY";
 
         /// <summary>Queues the event for the rest of the group when this is the main server and local relay is on.</summary>
         private void Relay(string kind, BanRecord record)
