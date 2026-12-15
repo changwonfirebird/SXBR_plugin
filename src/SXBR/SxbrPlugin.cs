@@ -20,7 +20,7 @@ namespace SXBR
     /// </summary>
     public sealed class SxbrPlugin : Plugin<SxbrConfig>
     {
-        public const string PluginVersion = "0.9.1";
+        public const string PluginVersion = "0.9.2";
 
         /// <summary>
         /// Plugin API protocol version. Must equal the central server's X-SXBR-Protocol value exactly, or the plugin stops.

@@ -169,6 +169,8 @@ namespace SXBR.Handlers
         private void RelayNewBan(BanRecord record)
         {
             if (!_store.RelaysOwnBans) return;
+            // A ban that is already over (the game's duration 0 over an existing ban) is a lift, sent by the event before; not a new BAN.
+            if (record.ExpiresAt != null && record.ExpiresAt <= DateTimeOffset.UtcNow) return;
             var lifted = _store.TakePendingRevoke(record.TargetType, record.Target, TimeSpan.FromSeconds(5));
             if (lifted == null) { Relay("BAN", record); return; }
             if (lifted.ExpiresAt != record.ExpiresAt) Relay(ChangeKind(record), record);
