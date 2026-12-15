@@ -62,6 +62,8 @@ namespace SXBR.Bans
     public sealed class RelayItem
     {
         public string ClientRef { get; set; } = Guid.NewGuid().ToString("N");
+        /// <summary>When the item was queued. Used to merge the REVOKE and BAN the game emits for one duration change.</summary>
+        public DateTimeOffset QueuedAt { get; set; } = DateTimeOffset.UtcNow;
         /// <summary>BAN or REVOKE; EXPIRY or LIFT for a dashboard edit sent to the group's other servers.</summary>
         public string Kind { get; set; }
         /// <summary>BanPayload JSON.</summary>
