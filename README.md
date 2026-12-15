@@ -64,18 +64,6 @@ Remote Admin 콘솔 또는 서버 콘솔에서 실행합니다(서버 콘솔에�
 | `report_interval_seconds` | `60` | 보고 주기(최소 30) |
 | `debug` | `false` | 디버그 로그 |
 
-## 빌드
-
-게임 어셈블리는 독점 소프트웨어이므로 이 저장소에 포함되어 있지 않습니다. 빌드가 서버 설치 경로를 가리키게 하세요.
-
-```bash
-# Windows (기본 경로 C:\SCPSL15\SCPSL_Data\Managed)
-dotnet build src/SXBR/SXBR.csproj -c Release
-
-# 모든 OS
-SL_MANAGED=/path/to/SCPSL_Data/Managed dotnet build src/SXBR/SXBR.csproj -c Release
-```
-
 프로젝트는 게임 자체의 `mscorlib`와 번들된 `System.Text.Json` / `System.Net.Http`를 대상으로 컴파일되므로, 플러그인에 별도의 의존성 DLL이 필요하지 않습니다.
 
 ## 라이선스
