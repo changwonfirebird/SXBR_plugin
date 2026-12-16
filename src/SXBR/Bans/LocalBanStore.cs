@@ -33,9 +33,12 @@ namespace SXBR.Bans
             WriteIndented = true,
         };
 
-        /// <summary>The data file: compact, it is rewritten often and nobody edits it by hand.</summary>
+        /// <summary>The journal lines: compact (no indentation), see the encoder note.</summary>
         private static readonly JsonSerializerOptions Persist = new JsonSerializerOptions
         {
+            // One record is one physical line: the default encoder writes line breaks, control characters, U+2028/U+2029 and all
+            // non-ASCII text as escapes (\n, \u2028, \uD83D...), and reading the line turns them back into the original characters.
+            Encoder = System.Text.Encodings.Web.JavaScriptEncoder.Default,
             PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
             DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
             Converters = { new JsonStringEnumConverter() },
