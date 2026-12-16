@@ -75,6 +75,13 @@ namespace SXBR
             }
         }
 
+        /// <summary>The game is quitting (LocalAdmin exit): Disable() does not run on that path, so write the pending data file here.</summary>
+        private void OnApplicationQuit()
+        {
+            try { SxbrPlugin.Instance?.Store?.Close(); }
+            catch { /* shutting down; nothing more to do */ }
+        }
+
         private void OnDestroy()
         {
             _alive = false;

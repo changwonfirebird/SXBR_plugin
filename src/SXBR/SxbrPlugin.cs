@@ -64,6 +64,7 @@ namespace SXBR
 
             Instance = this;
             _mainThread = MainThread.Create();
+            AppDomain.CurrentDomain.ProcessExit += OnProcessExit; // second chance to write the data file when the process ends
 
             if (string.IsNullOrWhiteSpace(Config.ServerKey))
             {
@@ -85,11 +86,18 @@ namespace SXBR
             _loop?.Dispose();
             _loop = null;
 
+            AppDomain.CurrentDomain.ProcessExit -= OnProcessExit;
             Store?.Close(); // write what is still pending
 
             if (_mainThread != null) UnityEngine.Object.Destroy(_mainThread);
             _mainThread = null;
             Instance = null;
+        }
+
+        private void OnProcessExit(object sender, EventArgs e)
+        {
+            try { Store?.Close(); }
+            catch { /* process is ending */ }
         }
 
         /// <summary>Ban handlers for the report loop. Null until <see cref="Activate"/> ran.</summary>

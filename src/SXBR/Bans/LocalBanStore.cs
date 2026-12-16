@@ -72,8 +72,8 @@ namespace SXBR.Bans
         private readonly Dictionary<string, BanRecord> _byOrigin = new Dictionary<string, BanRecord>();
         private long _banVersion;
 
-        // The data file is written by a timer thread a moment after the last change (and on Close), never on the caller's thread.
-        private const int FlushDelayMs = 2000;
+        // The data file is written by a timer thread a moment after the last change (and on Close, which the plugin calls when the game quits), never on the caller's thread.
+        private const int FlushDelayMs = 500;
         private bool _dirty;
         private bool _flushScheduled;
         private bool _closed;
