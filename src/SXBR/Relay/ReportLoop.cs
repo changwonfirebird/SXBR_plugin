@@ -191,7 +191,13 @@ namespace SXBR.Relay
                     Logger.Warn("[SXBR] " + Label(item) + " failed, will be offered again: " + ex.Message);
                 }
             }
-            if (results.Count > 0) await SendResultsAsync(response.Incoming, results, ct).ConfigureAwait(false);
+            if (results.Count > 0)
+            {
+                // The applied items are written to the data file before the central server hears about them. If the server stops
+                // before this write, no result was sent and the item is offered again; once it was sent, the record is on disk.
+                _store.Flush();
+                await SendResultsAsync(response.Incoming, results, ct).ConfigureAwait(false);
+            }
         }
 
         private static string Label(IncomingItem item) => item.Type + " " + item.Id + " (" + item.Kind + ")";
