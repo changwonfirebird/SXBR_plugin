@@ -75,7 +75,7 @@ namespace SXBR
             }
         }
 
-        /// <summary>The game is quitting (LocalAdmin exit): Disable() does not run on that path, so write the pending data file here.</summary>
+        /// <summary>Best effort when the game quits through Unity; a LocalAdmin exit ends the process without calling this.</summary>
         private void OnApplicationQuit()
         {
             try { SxbrPlugin.Instance?.Store?.Close(); }

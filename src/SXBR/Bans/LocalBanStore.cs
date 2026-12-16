@@ -72,8 +72,8 @@ namespace SXBR.Bans
         private readonly Dictionary<string, BanRecord> _byOrigin = new Dictionary<string, BanRecord>();
         private long _banVersion;
 
-        // The data file is written by a timer thread a moment after the last change (and on Close, which the plugin calls when the game quits), never on the caller's thread.
-        private const int FlushDelayMs = 500;
+        // The data file is written by a timer thread a moment after the last change (and on Close). The delay is short on purpose: LocalAdmin's exit ends the process without any Unity or CLR callback (measured), so the quit hooks cannot be relied on; only a change made in the last ~100 ms before an exit is lost, and the game's own ban file still holds the ban, never on the caller's thread.
+        private const int FlushDelayMs = 100;
         private bool _dirty;
         private bool _flushScheduled;
         private bool _closed;
