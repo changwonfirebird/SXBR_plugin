@@ -24,14 +24,56 @@ namespace SXBR.Handlers
             _store = store;
         }
 
-        public void OnBanIssued(BanIssuedEventArgs ev) => Capture(ev.BanType, ev.BanDetails);
+        /// <summary>
+        /// Targets the game is updating right now, with the time the update began. For an existing target the game's
+        /// BanHandler.IssueBan raises BanUpdating, then (inside the same call, on the main thread) BanRevoked, BanIssued and
+        /// BanUpdated. Only BanUpdated is the change; the Revoked and Issued in between are bookkeeping and are skipped.
+        /// An update the game cancels never reaches BanUpdated, so an entry older than UpdateWindow is stale and ignored.
+        /// </summary>
+        private readonly Dictionary<string, DateTime> _updating = new Dictionary<string, DateTime>();
 
-        public void OnBanUpdated(BanUpdatedEventArgs ev) => Capture(ev.BanType, ev.BanDetails);
+        private static readonly TimeSpan UpdateWindow = TimeSpan.FromSeconds(2);
+
+        private bool IsUpdating(string key)
+        {
+            if (!_updating.TryGetValue(key, out var since)) return false;
+            if (DateTime.UtcNow - since <= UpdateWindow) return true;
+            _updating.Remove(key);
+            return false;
+        }
+
+        public void OnBanUpdating(BanUpdatingEventArgs ev)
+        {
+            if (!GameBans.TryMap(ev.BanType, out var type) || ev.BanDetails == null || string.IsNullOrEmpty(ev.BanDetails.Id)) return;
+            _updating[Key(type, ev.BanDetails.Id)] = DateTime.UtcNow;
+        }
+
+        public void OnBanIssued(BanIssuedEventArgs ev)
+        {
+            if (GameBans.TryMap(ev.BanType, out var type) && ev.BanDetails != null && !string.IsNullOrEmpty(ev.BanDetails.Id)
+                && IsUpdating(Key(type, ev.BanDetails.Id))) return; // the new half of an update; BanUpdated follows
+            Capture(ev.BanType, ev.BanDetails);
+        }
+
+        public void OnBanUpdated(BanUpdatedEventArgs ev)
+        {
+            if (GameBans.TryMap(ev.BanType, out var type) && ev.BanDetails != null && !string.IsNullOrEmpty(ev.BanDetails.Id))
+                _updating.Remove(Key(type, ev.BanDetails.Id));
+            Capture(ev.BanType, ev.BanDetails);
+        }
 
         public void OnBanRevoked(BanRevokedEventArgs ev)
         {
             if (!GameBans.TryMap(ev.BanType, out var type) || ev.BanDetails == null || string.IsNullOrEmpty(ev.BanDetails.Id)) return;
             if (_applying.Contains(Key(type, ev.BanDetails.Id))) return; // SXBR is rewriting this ban (duration change or lift)
+            if (IsUpdating(Key(type, ev.BanDetails.Id))) return; // the old half of an update; BanUpdated carries the change
+            // The game removes an expired ban when someone connects (BanHandler.CheckExpiration). That is not a lift: the other
+            // servers expire the same ban on their own, so there is nothing to revoke or relay.
+            if (ev.BanDetails.Expires <= DateTime.UtcNow.Ticks)
+            {
+                _store.Revoke(type, ev.BanDetails.Id);
+                return;
+            }
             // Lifted in the game (by an admin or by SXBR itself): the ban is gone whatever its source.
             // Relay the stored record so the REVOKE carries the same content as the BAN it lifts.
             var stored = _store.FindActive(type, BanTarget.Normalize(type, ev.BanDetails.Id));
@@ -159,21 +201,16 @@ namespace SXBR.Handlers
 
             if (!hadBan) RelayNewBan(record);
             else if (beforeExpiry != record.ExpiresAt) Relay(ChangeKind(record), record);
-            // Same expiry on a known ban: the game's second event for one action (BanIssued after BanUpdated); nothing to send.
+            // Same expiry on a known ban: a reason-only change (kept locally, nothing to send).
         }
 
-        /// <summary>
-        /// A ban seen in the game. When the game just reported a revoke for the same target (its way of changing a duration:
-        /// revoke, new ban, update), the pair is one duration change: sent as EXPIRY (permanent = no expiry) or LIFT, not as BAN + REVOKE + BAN.
-        /// </summary>
+        /// <summary>A ban the store did not know: relayed as a new BAN (the main server with local relay on), unless it is already over.</summary>
         private void RelayNewBan(BanRecord record)
         {
             if (!_store.RelaysOwnBans) return;
             // A ban that is already over (the game's duration 0 over an existing ban) is a lift, sent by the event before; not a new BAN.
             if (record.ExpiresAt != null && record.ExpiresAt <= DateTimeOffset.UtcNow) return;
-            var lifted = _store.TakePendingRevoke(record.TargetType, record.Target, TimeSpan.FromSeconds(5));
-            if (lifted == null) { Relay("BAN", record); return; }
-            if (lifted.ExpiresAt != record.ExpiresAt) Relay(ChangeKind(record), record);
+            Relay("BAN", record);
         }
 
         /// <summary>LIFT when the new expiry is not after the issue time (the ban is over), otherwise EXPIRY (null expiry = permanent).</summary>

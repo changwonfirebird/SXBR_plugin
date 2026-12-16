@@ -14,6 +14,7 @@ namespace SXBR
     internal sealed class MainThread : MonoBehaviour
     {
         private const float StatsIntervalSeconds = 5f;
+        private const long FrameBudgetMs = 4;
 
         private static readonly ConcurrentQueue<Action> Queue = new ConcurrentQueue<Action>();
         private static volatile ReportStats _stats;
@@ -51,8 +52,10 @@ namespace SXBR
 
         private void Update()
         {
-            // Bounded per frame so a burst never stalls the game.
-            for (var i = 0; i < 20 && Queue.TryDequeue(out var action); i++)
+            // Bounded per frame by time, so a burst never stalls the game: at least one item runs (it may be slow on a long ban list),
+            // more only while the budget lasts. The rest waits for the next frame.
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            while (watch.ElapsedMilliseconds < FrameBudgetMs && Queue.TryDequeue(out var action))
                 action();
 
             if (Time.unscaledTime < _nextStats) return;
