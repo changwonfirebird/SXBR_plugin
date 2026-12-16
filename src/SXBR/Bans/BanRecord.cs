@@ -55,6 +55,8 @@ namespace SXBR.Bans
         /// <summary>Lifted softly from the dashboard: the record stays, with the expiry set to the issue time.</summary>
         public bool IsLifted => !Revoked && ExpiresAt != null && ExpiresAt == IssuedAt;
 
+        public BanRecord Clone() => (BanRecord)MemberwiseClone();
+
         public bool SameTarget(BanTargetType type, string normalizedTarget) => TargetType == type && Target == normalizedTarget;
     }
 

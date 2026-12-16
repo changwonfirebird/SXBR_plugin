@@ -24,6 +24,10 @@ namespace SXBR.Relay
         private readonly CancellationTokenSource _cts = new CancellationTokenSource();
         private List<string> _exportRequests = new List<string>();
         private string _lastBanViewSignature;
+        private long _lastViewVersion = -1;
+        private DateTimeOffset _lastViewBuilt = DateTimeOffset.MinValue;
+        /// <summary>Longest an unchanged ban list goes without a rebuild; bans that expired meanwhile leave the view then.</summary>
+        private static readonly TimeSpan ViewRefresh = TimeSpan.FromMinutes(2);
         private bool _warnedUnconfigured;
         private bool _batchResults = true;
         private readonly HashSet<string> _testItems = new HashSet<string>();
@@ -107,13 +111,27 @@ namespace SXBR.Relay
             };
 
             string signature = null;
+            var viewVersion = _lastViewVersion;
+            var viewBuilt = false;
             var answered = new List<string>();
             var relays = main ? _store.PeekRelays(200) : new List<RelayItem>();
             request.Relays = relays.Count > 0 ? relays.Select(x => new RelayDto { ClientRef = x.ClientRef, Kind = x.Kind, Payload = x.Payload }).ToList() : null;
             if (main)
             {
-                var view = BuildBanView(out signature);
-                request.BanView = signature == _lastBanViewSignature ? null : view;
+                // Nothing changed in the ban list since the last view: skip building it (a scan and sort of every ban).
+                var version = _store.BanVersion;
+                viewVersion = _lastViewVersion;
+                if (version == _lastViewVersion && DateTimeOffset.UtcNow - _lastViewBuilt < ViewRefresh)
+                {
+                    signature = _lastBanViewSignature;
+                }
+                else
+                {
+                    var view = BuildBanView(out signature);
+                    request.BanView = signature == _lastBanViewSignature ? null : view;
+                    viewVersion = version;
+                    viewBuilt = true;
+                }
                 var batch = _exportRequests.Take(200).ToList(); // server limit per report; the rest are asked again
                 BuildExports(batch, out var exports, out var missing);
                 request.Exports = exports.Count > 0 ? exports : null;
@@ -122,7 +140,12 @@ namespace SXBR.Relay
             }
 
             var response = await _client.ReportAsync(request, ct).ConfigureAwait(false);
-            if (main) _lastBanViewSignature = signature;
+            if (main)
+            {
+                // Remembered only now: a report that failed must send the view again.
+                _lastBanViewSignature = signature;
+                if (viewBuilt) { _lastViewVersion = viewVersion; _lastViewBuilt = DateTimeOffset.UtcNow; }
+            }
             // The server stores relays idempotently by clientRef, so they can be dropped once the call succeeded.
             _store.RemoveRelays(relays.Select(x => x.ClientRef));
             _exportRequests = _exportRequests.Except(answered).ToList();
@@ -143,7 +166,7 @@ namespace SXBR.Relay
                 BanScope? scope = Enum.TryParse(response.Config.DefaultScope, out BanScope parsed) ? parsed : (BanScope?)null;
                 var rescoped = _store.SetConfig(response.Config.Version, response.Config.GroupId, response.Config.Main, response.Config.LocalRelay,
                     scope, response.Config.ScopeApplySeq, response.Config.RelayPrefix, response.Config.ExternalPrefix);
-                if (response.Config.Main && !wasMain) _lastBanViewSignature = null; // send the full list on the next report
+                if (response.Config.Main && !wasMain) { _lastBanViewSignature = null; _lastViewVersion = -1; } // send the full list on the next report
                 Logger.Info("[SXBR] Applied dashboard settings v" + response.Config.Version + ": group " + response.Config.GroupId
                             + (response.Config.Main ? ", main server" + (response.Config.LocalRelay ? ", local relay on" : "") : ", not the main server")
                             + (scope != null ? ", default scope " + scope : "") + ".");
@@ -168,7 +191,13 @@ namespace SXBR.Relay
                     Logger.Warn("[SXBR] " + Label(item) + " failed, will be offered again: " + ex.Message);
                 }
             }
-            if (results.Count > 0) await SendResultsAsync(response.Incoming, results, ct).ConfigureAwait(false);
+            if (results.Count > 0)
+            {
+                // The applied items are written to the data file before the central server hears about them. If the server stops
+                // before this write, no result was sent and the item is offered again; once it was sent, the record is on disk.
+                _store.Flush();
+                await SendResultsAsync(response.Incoming, results, ct).ConfigureAwait(false);
+            }
         }
 
         private static string Label(IncomingItem item) => item.Type + " " + item.Id + " (" + item.Kind + ")";
@@ -394,8 +423,25 @@ namespace SXBR.Relay
                     Origin = b.Source == BanSource.Delivery ? "SXBR" : b.Source == BanSource.Issued ? "ISSUED" : "LOCAL",
                 });
             }
-            signature = string.Join(";", view.Select(v => v.BanRef + "|" + v.Scope + "|" + v.Origin + "|" + v.TargetDisplay + "|" + v.Reason + "|" + v.ExpiresAt?.ToUnixTimeSeconds()));
+            // A 64-bit hash of the view's content stands in for the old concatenated string (megabytes at thousands of bans).
+            var h = 14695981039346656037UL;
+            foreach (var v in view)
+            {
+                h = Mix(h, v.BanRef); h = Mix(h, v.Scope); h = Mix(h, v.Origin); h = Mix(h, v.TargetDisplay); h = Mix(h, v.Reason);
+                h = Mix(h, v.ExpiresAt?.ToUnixTimeSeconds().ToString());
+                h = Mix(h, ";");
+            }
+            signature = view.Count + ":" + h.ToString("x");
             return view;
+        }
+
+        /// <summary>FNV-1a over the characters of <paramref name="s"/> (null counts as a separator), folded into <paramref name="h"/>.</summary>
+        private static ulong Mix(ulong h, string s)
+        {
+            if (s != null)
+                foreach (var c in s) { h ^= c; h *= 1099511628211UL; }
+            h ^= 0x1F; h *= 1099511628211UL;
+            return h;
         }
 
         private static BanPayload ReadPayload(string json)

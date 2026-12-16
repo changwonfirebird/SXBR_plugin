@@ -20,7 +20,7 @@ namespace SXBR
     /// </summary>
     public sealed class SxbrPlugin : Plugin<SxbrConfig>
     {
-        public const string PluginVersion = "0.9.2";
+        public const string PluginVersion = "0.9.3";
 
         /// <summary>
         /// Plugin API protocol version. Must equal the central server's X-SXBR-Protocol value exactly, or the plugin stops.
@@ -64,6 +64,7 @@ namespace SXBR
 
             Instance = this;
             _mainThread = MainThread.Create();
+            AppDomain.CurrentDomain.ProcessExit += OnProcessExit; // second chance to write the data file when the process ends
 
             if (string.IsNullOrWhiteSpace(Config.ServerKey))
             {
@@ -85,9 +86,18 @@ namespace SXBR
             _loop?.Dispose();
             _loop = null;
 
+            AppDomain.CurrentDomain.ProcessExit -= OnProcessExit;
+            Store?.Close(); // write what is still pending
+
             if (_mainThread != null) UnityEngine.Object.Destroy(_mainThread);
             _mainThread = null;
             Instance = null;
+        }
+
+        private void OnProcessExit(object sender, EventArgs e)
+        {
+            try { Store?.Close(); }
+            catch { /* process is ending */ }
         }
 
         /// <summary>Ban handlers for the report loop. Null until <see cref="Activate"/> ran.</summary>
@@ -113,6 +123,7 @@ namespace SXBR
             }
 
             _banHandlers = new BanEventHandlers(this, Store);
+            ServerEvents.BanUpdating.Add(_banHandlers.OnBanUpdating, LoadPriority.Medium);
             ServerEvents.BanIssued.Add(_banHandlers.OnBanIssued, LoadPriority.Medium);
             ServerEvents.BanUpdated.Add(_banHandlers.OnBanUpdated, LoadPriority.Medium);
             ServerEvents.BanRevoked.Add(_banHandlers.OnBanRevoked, LoadPriority.Medium);
@@ -134,6 +145,7 @@ namespace SXBR
         private void Deactivate()
         {
             if (_banHandlers == null) return;
+            ServerEvents.BanUpdating.Remove(_banHandlers.OnBanUpdating);
             ServerEvents.BanIssued.Remove(_banHandlers.OnBanIssued);
             ServerEvents.BanUpdated.Remove(_banHandlers.OnBanUpdated);
             ServerEvents.BanRevoked.Remove(_banHandlers.OnBanRevoked);
