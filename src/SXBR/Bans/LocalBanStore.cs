@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
+using System.Text;
 using System.Text.Json.Serialization;
 using System.Threading;
 using LabApi.Features.Console;
@@ -10,12 +11,19 @@ using LabApi.Features.Console;
 namespace SXBR.Bans
 {
     /// <summary>
-    /// The plugin's local file: ban metadata (scope, source) and the last dashboard settings.
+    /// The plugin's local files, in the folder of this server:
+    /// sxbr-settings.json (the last dashboard settings, small, rewritten when they change) and
+    /// sxbr-bans.ndjson (ban metadata and the relay queue as a journal: one JSON object per line, appended on every change).
+    /// A change is on disk (handed to the operating system) before the call returns, so a server that stops right after loses nothing.
+    /// The journal is rewritten compactly at start and when it has grown to twice its live content.
     /// All access goes through one lock because the report loop runs on a background thread.
     /// </summary>
     public sealed class LocalBanStore
     {
-        private const int SchemaVersion = 2;
+        /// <summary>Format of sxbr-settings.json. (2 = the old single sxbr-data.json, migrated on first start.)</summary>
+        private const int SchemaVersion = 3;
+        private const int LegacySchemaVersion = 2;
+        private const int CompactSlack = 2000;
 
         public static readonly JsonSerializerOptions Json = new JsonSerializerOptions
         {
@@ -41,9 +49,33 @@ namespace SXBR.Bans
             Converters = { new JsonStringEnumConverter() },
         };
 
-        private sealed class Data
+        /// <summary>sxbr-settings.json.</summary>
+        private sealed class Settings
         {
             public int Schema { get; set; } = SchemaVersion;
+            public int? ConfigVersion { get; set; }
+            public long? GroupId { get; set; }
+            public bool Main { get; set; }
+            public bool LocalRelay { get; set; }
+            public BanScope? DefaultScope { get; set; }
+            public int? ScopeApplySeq { get; set; }
+            public string RelayPrefix { get; set; }
+            public string ExternalPrefix { get; set; }
+        }
+
+        /// <summary>One line of the journal. T: "ban" (full record, latest line per BanRef wins), "relay" (queued), "rdel" (relay sent, by ClientRef), "del" (ban dropped, by BanRef).</summary>
+        private sealed class JournalLine
+        {
+            public string T { get; set; }
+            public BanRecord B { get; set; }
+            public RelayItem R { get; set; }
+            public string Ref { get; set; }
+        }
+
+        /// <summary>In-memory state; also the shape of the old single sxbr-data.json (schema 2), read once for migration.</summary>
+        private sealed class Data
+        {
+            public int Schema { get; set; } = LegacySchemaVersion;
             public int? ConfigVersion { get; set; }
             public long? GroupId { get; set; }
             public bool Main { get; set; }
@@ -61,8 +93,9 @@ namespace SXBR.Bans
         }
 
         private readonly object _lock = new object();
-        private readonly object _ioLock = new object();
-        private readonly string _path;
+        private readonly string _settingsPath;
+        private readonly string _journalPath;
+        private readonly string _legacyPath;
         private Data _data = new Data();
 
         // Lookups. The ban list can grow to tens of thousands; every lookup the main thread makes goes through these (O(1)),
@@ -72,12 +105,11 @@ namespace SXBR.Bans
         private readonly Dictionary<string, BanRecord> _byOrigin = new Dictionary<string, BanRecord>();
         private long _banVersion;
 
-        // The data file is written by a timer thread a moment after the last change (and on Close). The delay is short on purpose: LocalAdmin's exit ends the process without any Unity or CLR callback (measured), so the quit hooks cannot be relied on; only a change made in the last ~100 ms before an exit is lost, and the game's own ban file still holds the ban, never on the caller's thread.
-        private const int FlushDelayMs = 100;
-        private bool _dirty;
-        private bool _flushScheduled;
-        private bool _closed;
-        private Timer _timer;
+        // Journal state, all guarded by _lock.
+        private StreamWriter _writer;
+        private int _lines;                 // lines in the journal file (live and superseded)
+        private bool _compacting;
+        private List<string> _compactTail;  // lines appended while a compaction runs; added to the new file before it replaces the old
         private DateTimeOffset _nextPrune = DateTimeOffset.MinValue;
 
         private static string TargetKey(BanTargetType type, string normalizedTarget) => (int)type + "|" + normalizedTarget;
@@ -136,41 +168,136 @@ namespace SXBR.Bans
         public LocalBanStore(string directory)
         {
             Directory.CreateDirectory(directory);
-            _path = Path.Combine(directory, "sxbr-data.json");
+            _settingsPath = Path.Combine(directory, "sxbr-settings.json");
+            _journalPath = Path.Combine(directory, "sxbr-bans.ndjson");
+            _legacyPath = Path.Combine(directory, "sxbr-data.json");
         }
 
-        /// <summary>Set when the data file could not be used at load time.</summary>
+        /// <summary>Set when a data file could not be used at load time.</summary>
         public string LoadError { get; private set; }
 
         public void Load()
         {
             lock (_lock)
             {
-                if (!File.Exists(_path)) return;
-                string problem = null;
-                try
+                var haveJournal = File.Exists(_journalPath);
+                var haveSettings = File.Exists(_settingsPath);
+                if (!haveJournal && !haveSettings)
                 {
-                    var data = JsonSerializer.Deserialize<Data>(File.ReadAllText(_path), Json);
-                    if (data == null) problem = "empty file";
-                    else if (data.Schema != SchemaVersion) problem = "data format " + data.Schema + " from an older version";
-                    else _data = data;
-                    Reindex();
-                }
-                catch (Exception ex)
-                {
-                    problem = ex.Message;
+                    if (File.Exists(_legacyPath)) MigrateLegacy();
+                    return;
                 }
 
-                if (problem != null)
+                if (haveSettings)
                 {
-                    // Keep the plugin (and the game's own bans) running; set the file aside for the admin.
-                    var backup = _path + ".old-" + DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-                    File.Move(_path, backup);
-                    _data = new Data();
-                    Reindex();
-                    LoadError = "Could not use " + _path + " (" + problem + "). It was moved to " + backup + "; bans are re-read from the game's ban list.";
+                    var problem = ReadSettings();
+                    if (problem != null)
+                    {
+                        // Keep the plugin (and the game's own bans) running; set the file aside for the admin.
+                        var backup = _settingsPath + ".old-" + DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+                        File.Move(_settingsPath, backup);
+                        _data = new Data();
+                        LoadError = "Could not use " + _settingsPath + " (" + problem + "). It was moved to " + backup + "; dashboard settings are fetched again.";
+                    }
+                }
+                if (haveJournal) ReplayJournal();
+                Reindex();
+                if (haveJournal) CompactNow(); // one line per live record from here on
+            }
+        }
+
+        private string ReadSettings()
+        {
+            try
+            {
+                var st = JsonSerializer.Deserialize<Settings>(File.ReadAllText(_settingsPath), Json);
+                if (st == null) return "empty file";
+                if (st.Schema != SchemaVersion) return "data format " + st.Schema + " from another version";
+                _data.ConfigVersion = st.ConfigVersion;
+                _data.GroupId = st.GroupId;
+                _data.Main = st.Main;
+                _data.LocalRelay = st.LocalRelay;
+                _data.DefaultScope = st.DefaultScope;
+                _data.ScopeApplySeq = st.ScopeApplySeq;
+                _data.RelayPrefix = st.RelayPrefix;
+                _data.ExternalPrefix = st.ExternalPrefix;
+                return null;
+            }
+            catch (Exception ex)
+            {
+                return ex.Message;
+            }
+        }
+
+        private void ReplayJournal()
+        {
+            var bans = new List<BanRecord>();
+            var position = new Dictionary<string, int>();
+            var relays = new List<RelayItem>();
+            var bad = 0;
+            foreach (var line in File.ReadLines(_journalPath, Encoding.UTF8))
+            {
+                if (string.IsNullOrWhiteSpace(line)) continue;
+                JournalLine entry;
+                try { entry = JsonSerializer.Deserialize<JournalLine>(line, Persist); }
+                catch (JsonException) { bad++; continue; } // normally only the last line, cut off by a stop
+                if (entry == null) { bad++; continue; }
+                switch (entry.T)
+                {
+                    case "ban" when entry.B?.BanRef != null:
+                        if (position.TryGetValue(entry.B.BanRef, out var at)) bans[at] = entry.B;
+                        else { position[entry.B.BanRef] = bans.Count; bans.Add(entry.B); }
+                        break;
+                    case "del" when entry.Ref != null:
+                        if (position.TryGetValue(entry.Ref, out var gone)) { bans[gone] = null; position.Remove(entry.Ref); }
+                        break;
+                    case "relay" when entry.R?.ClientRef != null:
+                        relays.Add(entry.R);
+                        break;
+                    case "rdel" when entry.Ref != null:
+                        relays.RemoveAll(r => r.ClientRef == entry.Ref);
+                        break;
+                    default:
+                        bad++;
+                        break;
                 }
             }
+            _data.Bans = bans.Where(b => b != null).ToList();
+            _data.Relays = relays;
+            if (bad > 1) Logger.Warn("[SXBR] Skipped " + bad + " unreadable line(s) in " + _journalPath + ".");
+        }
+
+        /// <summary>First start after the update: the old single file is split into settings and journal, then set aside.</summary>
+        private void MigrateLegacy()
+        {
+            string problem = null;
+            try
+            {
+                var data = JsonSerializer.Deserialize<Data>(File.ReadAllText(_legacyPath), Json);
+                if (data == null) problem = "empty file";
+                else if (data.Schema != LegacySchemaVersion) problem = "data format " + data.Schema + " from an older version";
+                else _data = data;
+            }
+            catch (Exception ex)
+            {
+                problem = ex.Message;
+            }
+
+            if (problem != null)
+            {
+                var backup = _legacyPath + ".old-" + DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+                File.Move(_legacyPath, backup);
+                _data = new Data();
+                Reindex();
+                LoadError = "Could not use " + _legacyPath + " (" + problem + "). It was moved to " + backup + "; bans are re-read from the game's ban list.";
+                return;
+            }
+
+            Reindex();
+            SaveSettings();
+            CompactNow();
+            File.Move(_legacyPath, _legacyPath + ".migrated-" + DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+            Logger.Info("[SXBR] Moved the data from " + _legacyPath + " to " + _settingsPath + " and " + _journalPath + ".");
         }
 
         public int? ConfigVersion { get { lock (_lock) return _data.ConfigVersion; } }
@@ -221,8 +348,13 @@ namespace SXBR.Bans
                 _data.Main = main;
                 _data.LocalRelay = localRelay;
                 // Only the main server sends relays: BAN/REVOKE with local relay on, EXPIRY/LIFT whenever a dashboard edit asked for it.
-                if (!main) _data.Relays.Clear();
-                else if (!localRelay) _data.Relays.RemoveAll(r => r.Kind == "BAN" || r.Kind == "REVOKE");
+                var dropped = !main ? _data.Relays.ToList()
+                    : !localRelay ? _data.Relays.Where(r => r.Kind == "BAN" || r.Kind == "REVOKE").ToList() : new List<RelayItem>();
+                if (dropped.Count > 0)
+                {
+                    _data.Relays.RemoveAll(r => dropped.Contains(r));
+                    foreach (var r in dropped) LogRelayRemoved(r.ClientRef);
+                }
                 var changed = 0;
                 if (defaultScope != null)
                 {
@@ -233,20 +365,21 @@ namespace SXBR.Bans
                         foreach (var b in _data.Bans.Where(b => b.IsActive(now) && b.Source == BanSource.Local && b.Scope != defaultScope))
                         {
                             b.Scope = defaultScope.Value;
+                            LogBan(b);
                             changed++;
                         }
                     }
                     if (scopeApplySeq != null) _data.ScopeApplySeq = scopeApplySeq;
                 }
                 if (changed > 0) _banVersion++;
-                MarkDirty();
+                SaveSettings();
                 return changed;
             }
         }
 
         public void EnqueueRelay(RelayItem item)
         {
-            lock (_lock) { _data.Relays.Add(item); MarkDirty(); }
+            lock (_lock) { _data.Relays.Add(item); LogRelay(item); }
         }
 
         public List<RelayItem> PeekRelays(int max)
@@ -259,7 +392,10 @@ namespace SXBR.Bans
             var set = new HashSet<string>(clientRefs);
             lock (_lock)
             {
-                if (_data.Relays.RemoveAll(r => set.Contains(r.ClientRef)) > 0) MarkDirty();
+                var removed = _data.Relays.Where(r => set.Contains(r.ClientRef)).Select(r => r.ClientRef).ToList();
+                if (removed.Count == 0) return;
+                _data.Relays.RemoveAll(r => set.Contains(r.ClientRef));
+                foreach (var r in removed) LogRelayRemoved(r);
             }
         }
 
@@ -295,7 +431,7 @@ namespace SXBR.Bans
                 {
                     AddBan(record);
                 }
-                MarkDirty();
+                LogBan(record);
                 return record;
             }
         }
@@ -311,9 +447,9 @@ namespace SXBR.Bans
                 {
                     if (FirstActive(g.TargetType, g.Target, now) != null) continue;
                     AddBan(g);
+                    LogBan(g);
                     added++;
                 }
-                if (added > 0) MarkDirty();
             }
             return added;
         }
@@ -327,7 +463,7 @@ namespace SXBR.Bans
             {
                 var hits = AllActive(type, normalized, now, b => onlySource == null || b.Source == onlySource);
                 foreach (var b in hits) b.Revoked = true;
-                if (hits.Count > 0) { _banVersion++; MarkDirty(); }
+                if (hits.Count > 0) { _banVersion++; foreach (var b in hits) LogBan(b); }
                 return hits;
             }
         }
@@ -359,7 +495,7 @@ namespace SXBR.Bans
             {
                 var hits = AllActive(type, normalizedTarget, now, b => b.IsReceived);
                 foreach (var b in hits) b.Revoked = true;
-                if (hits.Count > 0) { _banVersion++; MarkDirty(); }
+                if (hits.Count > 0) { _banVersion++; foreach (var b in hits) LogBan(b); }
                 return hits.Count;
             }
         }
@@ -393,7 +529,7 @@ namespace SXBR.Bans
                 if (banRef == null || !_byRef.TryGetValue(banRef, out var ban) || !ban.IsActive(now)) return false;
                 ban.ExpiresAt = expiresAt;
                 _banVersion++;
-                MarkDirty();
+                LogBan(ban);
                 return true;
             }
         }
@@ -406,7 +542,7 @@ namespace SXBR.Bans
                 if (banRef == null || !_byRef.TryGetValue(banRef, out var ban) || ban.Revoked) return false;
                 ban.ExpiresAt = ban.IssuedAt;
                 _banVersion++;
-                MarkDirty();
+                LogBan(ban);
                 return true;
             }
         }
@@ -427,7 +563,7 @@ namespace SXBR.Bans
                 if (banRef == null || !_byRef.TryGetValue(banRef, out var ban) || !ban.IsActive(now) || ban.Scope == scope) return false;
                 ban.Scope = scope;
                 _banVersion++;
-                MarkDirty();
+                LogBan(ban);
                 return true;
             }
         }
@@ -444,80 +580,155 @@ namespace SXBR.Bans
                 if (now < _nextPrune) return;
                 _nextPrune = now.AddMinutes(10);
                 var cutoff = now.AddDays(-30);
-                if (_data.Bans.RemoveAll(b => (b.ExpiresAt != null && b.ExpiresAt < cutoff) || (b.Revoked && b.IssuedAt < cutoff)) > 0)
-                {
-                    Reindex();
-                    _banVersion++;
-                    MarkDirty();
-                }
+                var old = _data.Bans.Where(b => (b.ExpiresAt != null && b.ExpiresAt < cutoff) || (b.Revoked && b.IssuedAt < cutoff)).ToList();
+                if (old.Count == 0) return;
+                var set = new HashSet<BanRecord>(old);
+                _data.Bans.RemoveAll(set.Contains);
+                Reindex();
+                _banVersion++;
+                foreach (var b in old) LogBanRemoved(b.BanRef);
             }
         }
 
-        /// <summary>Marks the data changed and schedules one write a moment later, so a burst of changes is one write. Caller holds _lock.</summary>
-        private void MarkDirty()
+        // ---- persistence. Callers hold _lock.
+
+        private void SaveSettings()
         {
-            _dirty = true;
-            if (_flushScheduled || _closed) return;
-            _flushScheduled = true;
-            _timer?.Dispose();
-            _timer = new Timer(_ => Flush(), null, FlushDelayMs, Timeout.Infinite);
+            try
+            {
+                var st = new Settings
+                {
+                    ConfigVersion = _data.ConfigVersion, GroupId = _data.GroupId, Main = _data.Main, LocalRelay = _data.LocalRelay,
+                    DefaultScope = _data.DefaultScope, ScopeApplySeq = _data.ScopeApplySeq,
+                    RelayPrefix = _data.RelayPrefix, ExternalPrefix = _data.ExternalPrefix,
+                };
+                var tmp = _settingsPath + ".tmp";
+                File.WriteAllText(tmp, JsonSerializer.Serialize(st, Json));
+                if (File.Exists(_settingsPath)) File.Replace(tmp, _settingsPath, null);
+                else File.Move(tmp, _settingsPath);
+            }
+            catch (Exception ex)
+            {
+                Logger.Warn("[SXBR] Could not write " + _settingsPath + " (" + ex.Message + ").");
+            }
         }
 
-        /// <summary>Writes pending changes now (called by the timer thread, and on shutdown).</summary>
-        public void Flush()
+        private void LogBan(BanRecord b) => Append(new JournalLine { T = "ban", B = b });
+        private void LogBanRemoved(string banRef) => Append(new JournalLine { T = "del", Ref = banRef });
+        private void LogRelay(RelayItem r) => Append(new JournalLine { T = "relay", R = r });
+        private void LogRelayRemoved(string clientRef) => Append(new JournalLine { T = "rdel", Ref = clientRef });
+
+        /// <summary>Adds one line to the journal and hands it to the operating system (a few hundred bytes, independent of the list size).</summary>
+        private void Append(JournalLine entry)
         {
-            lock (_ioLock)
+            var text = JsonSerializer.Serialize(entry, Persist);
+            _compactTail?.Add(text);
+            try
             {
-                Data snapshot;
+                OpenWriter();
+                _writer.WriteLine(text);
+                _lines++;
+            }
+            catch (Exception ex)
+            {
+                Logger.Warn("[SXBR] Could not append to " + _journalPath + " (" + ex.Message + "); the change is kept in memory only until the next rewrite.");
+                CloseWriter();
+            }
+            if (!_compacting && _lines > 2 * (_data.Bans.Count + _data.Relays.Count) + CompactSlack) StartCompact();
+        }
+
+        private void OpenWriter()
+        {
+            if (_writer != null) return;
+            var fs = new FileStream(_journalPath, FileMode.Append, FileAccess.Write, FileShare.Read);
+            // A stop in the middle of a line leaves it without a line break; start on a fresh line.
+            if (fs.Length > 0)
+            {
+                using (var probe = new FileStream(_journalPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                {
+                    probe.Seek(-1, SeekOrigin.End);
+                    if (probe.ReadByte() != '\n') fs.WriteByte((byte)'\n');
+                }
+            }
+            _writer = new StreamWriter(fs, new UTF8Encoding(false)) { AutoFlush = true, NewLine = "\n" };
+        }
+
+        private void CloseWriter()
+        {
+            try { _writer?.Dispose(); } catch { /* already broken */ }
+            _writer = null;
+        }
+
+        /// <summary>Rewrites the journal with one line per live record. Start of the plugin only (nothing else is running yet).</summary>
+        private void CompactNow()
+        {
+            CloseWriter();
+            var tmp = _journalPath + ".tmp";
+            WriteSnapshot(tmp, _data.Bans, _data.Relays);
+            if (File.Exists(_journalPath)) File.Replace(tmp, _journalPath, null);
+            else File.Move(tmp, _journalPath);
+            _lines = _data.Bans.Count + _data.Relays.Count;
+        }
+
+        private static void WriteSnapshot(string path, List<BanRecord> bans, List<RelayItem> relays)
+        {
+            using (var w = new StreamWriter(path, false, new UTF8Encoding(false)) { NewLine = "\n" })
+            {
+                foreach (var b in bans) w.WriteLine(JsonSerializer.Serialize(new JournalLine { T = "ban", B = b }, Persist));
+                foreach (var r in relays) w.WriteLine(JsonSerializer.Serialize(new JournalLine { T = "relay", R = r }, Persist));
+            }
+        }
+
+        /// <summary>
+        /// The journal holds many superseded lines: write the live ones to a new file on another thread, then (briefly under the lock)
+        /// add what was appended meanwhile and swap the files. The caller holds _lock; only the copy of the list happens here.
+        /// </summary>
+        private void StartCompact()
+        {
+            _compacting = true;
+            _compactTail = new List<string>();
+            var bans = _data.Bans.Select(b => b.Clone()).ToList();
+            var relays = _data.Relays.ToList();
+            ThreadPool.QueueUserWorkItem(_ => FinishCompact(bans, relays));
+        }
+
+        private void FinishCompact(List<BanRecord> bans, List<RelayItem> relays)
+        {
+            var tmp = _journalPath + ".tmp";
+            try
+            {
+                WriteSnapshot(tmp, bans, relays);
                 lock (_lock)
                 {
-                    _flushScheduled = false;
-                    if (!_dirty) return;
-                    _dirty = false;
-                    snapshot = Snapshot();
+                    if (_compactTail.Count > 0) File.AppendAllText(tmp, string.Join("\n", _compactTail) + "\n", new UTF8Encoding(false));
+                    CloseWriter();
+                    File.Replace(tmp, _journalPath, null);
+                    _lines = bans.Count + relays.Count + _compactTail.Count;
+                    _compacting = false;
+                    _compactTail = null;
                 }
-                try
-                {
-                    var json = JsonSerializer.Serialize(snapshot, Persist);
-                    var tmp = _path + ".tmp";
-                    File.WriteAllText(tmp, json);
-                    if (File.Exists(_path)) File.Replace(tmp, _path, null);
-                    else File.Move(tmp, _path);
-                }
-                catch (Exception ex)
-                {
-                    Logger.Warn("[SXBR] Could not write " + _path + " (" + ex.Message + "); will retry.");
-                    lock (_lock) MarkDirty();
-                }
+            }
+            catch (Exception ex)
+            {
+                Logger.Warn("[SXBR] Could not compact " + _journalPath + " (" + ex.Message + ").");
+                lock (_lock) { _compacting = false; _compactTail = null; }
+                try { File.Delete(tmp); } catch { /* leave it */ }
             }
         }
 
-        /// <summary>Final write on plugin shutdown; later changes are only written by another Flush.</summary>
-        public void Close()
+        /// <summary>Appends are already handed to the operating system; kept so callers can state the order (write, then tell the server).</summary>
+        public void Flush()
         {
             lock (_lock)
             {
-                _closed = true;
-                _timer?.Dispose();
-                _timer = null;
+                try { _writer?.Flush(); } catch { /* reported by the next append */ }
             }
-            Flush();
         }
 
-        /// <summary>A copy to serialize outside the lock (records are mutable). Caller holds _lock.</summary>
-        private Data Snapshot() => new Data
+        /// <summary>Closes the journal on plugin shutdown (a later change reopens it).</summary>
+        public void Close()
         {
-            Schema = _data.Schema,
-            ConfigVersion = _data.ConfigVersion,
-            GroupId = _data.GroupId,
-            Main = _data.Main,
-            LocalRelay = _data.LocalRelay,
-            DefaultScope = _data.DefaultScope,
-            ScopeApplySeq = _data.ScopeApplySeq,
-            RelayPrefix = _data.RelayPrefix,
-            ExternalPrefix = _data.ExternalPrefix,
-            Bans = _data.Bans.Select(b => b.Clone()).ToList(),
-            Relays = _data.Relays.ToList(),
-        };
+            lock (_lock) CloseWriter();
+        }
     }
 }
